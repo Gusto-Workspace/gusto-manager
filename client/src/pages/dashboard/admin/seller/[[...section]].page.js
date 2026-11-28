@@ -137,7 +137,17 @@ export default function CommercialsAdminPage({ section, accountId }) {
   </>;
 }
 
-export async function getServerSideProps({ locale, params }) {
+export function getStaticPaths({ locales }) {
+  return {
+    paths: locales.flatMap((locale) => Object.keys(sections).map((section) => ({
+      params: { section: section === "overview" ? [] : [section] },
+      locale,
+    }))),
+    fallback: "blocking",
+  };
+}
+
+export async function getStaticProps({ locale, params }) {
   const [rootSection = "overview", id, tab = "overview", ...rest] = params?.section || [];
   const accountId = rootSection === "accounts" && id ? id : null;
   if (rest.length || (accountId ? !/^[0-9a-f]{24}$/i.test(accountId) || !Object.hasOwn(accountSections, tab) : id || !Object.hasOwn(sections, rootSection))) return { notFound: true };
