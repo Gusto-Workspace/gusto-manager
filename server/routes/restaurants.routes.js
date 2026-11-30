@@ -1,7 +1,6 @@
 const express = require("express");
 const router = express.Router();
 const mongoose = require("mongoose");
-const stripe = require("stripe")(process.env.STRIPE_API_SECRET_KEY);
 
 // MIDDLEWARE
 const authenticateToken = require("../middleware/authentificate-token");
@@ -20,8 +19,10 @@ const {
 } = require("../services/shared/account-session.service");
 const {
   findRestaurantSubscription,
-  listSubscriptionInvoicesHistory,
 } = require("../services/billing/stripe-billing.service");
+const {
+  listRestaurantInvoices, terminalSubscription,
+} = require("../services/billing/stripe-restaurant-invoices.service");
 const {
   buildSubscriptionSummary,
 } = require("../services/billing/stripe-subscription-catalog.service");
@@ -307,42 +308,33 @@ router.get("/restaurant-subscription", authenticateToken, async (req, res) => {
   }
 
   try {
+    const restaurant = await RestaurantModel.findOne({ _id: restaurantId, owner_id: req.user.id })
+      .select("_id +billingHistoryVisibleSince").lean();
+    if (!restaurant) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+    const [{ subscription }, invoices] = await Promise.all([
+      findRestaurantSubscription({ restaurantId }).catch((error) => {
+        if (error.code === "AMBIGUOUS_RESTAURANT_SUBSCRIPTION") return { subscription: null };
+        throw error;
+      }),
+      listRestaurantInvoices({
+        restaurantId, owner: req.user.id, historyVisibleSince: restaurant.billingHistoryVisibleSince,
+      }),
+    ]);
+    const current = terminalSubscription(subscription) ? null : subscription;
+    const summary = current ? await buildSubscriptionSummary(current) : {};
+    const periodEnd = current?.current_period_end || current?.items?.data?.[0]?.current_period_end || 0;
     if (!(await RestaurantModel.exists({ _id: restaurantId, owner_id: req.user.id }))) {
       return res.status(403).json({ message: "Forbidden" });
     }
-    const { subscription: restaurantSubscription } =
-      await findRestaurantSubscription({
-        restaurantId,
-      });
-
-    if (!restaurantSubscription) {
-      return res
-        .status(404)
-        .json({ message: "Aucun abonnement trouvé pour ce restaurant." });
-    }
-
-    const hydratedSubscription = await stripe.subscriptions.retrieve(
-      restaurantSubscription.id,
-      {
-        expand: ["items.data.price"],
-      },
-    );
-    const summary = await buildSubscriptionSummary(hydratedSubscription);
-
-    // Récupérer les factures associées à l'abonnement
-    const invoices = await listSubscriptionInvoicesHistory({
-      subscriptionId: hydratedSubscription.id,
-      limitPerSubscription: 100,
-    });
 
     const subscriptionDetails = {
       name: summary.plan?.productName || "",
-      amount: summary.totalAmount,
-      currency: summary.currency,
-      nextChargeAt:
-        typeof hydratedSubscription.current_period_end === "number"
-          ? hydratedSubscription.current_period_end
-          : 0,
+      amount: summary.totalAmount || 0,
+      currency: summary.currency || "EUR",
+      nextChargeAt: current?.collection_method === "charge_automatically" && !current.cancel_at &&
+        !current.cancel_at_period_end && !current.pause_collection && periodEnd > Date.now() / 1000 ? periodEnd : 0,
       plan: summary.plan
         ? {
             name: summary.plan.productName,
@@ -350,14 +342,15 @@ router.get("/restaurant-subscription", authenticateToken, async (req, res) => {
             currency: summary.plan.currency,
           }
         : null,
-      addons: summary.addons.map((item) => ({
+      addons: (summary.addons || []).map((item) => ({
         name: item.productName,
         amount: item.amount,
         currency: item.currency,
       })),
-      status: hydratedSubscription.status,
+      status: current?.status || "",
       invoices: invoices.map((invoice) => ({
         id: invoice.id,
+        number: invoice.number,
         amount_due: invoice.amount_due / 100,
         amount: invoice.amount_due / 100,
         currency: invoice.currency.toUpperCase(),

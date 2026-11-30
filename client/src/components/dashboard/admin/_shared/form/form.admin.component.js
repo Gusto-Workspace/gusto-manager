@@ -6,6 +6,7 @@ import { useForm } from "react-hook-form";
 
 // AXIOS
 import axios from "axios";
+import { adminLoginDestination } from "../utils/admin-auth.utils";
 
 export default function FormAdminComponent() {
   const {
@@ -27,7 +28,7 @@ export default function FormAdminComponent() {
       .then((response) => {
         const { token } = response.data;
         localStorage.setItem("admin-token", token);
-        router.push("/dashboard/admin");
+        router.push(adminLoginDestination(router.query));
       })
       .catch((error) => {
         if (error.response && error.response.data) {

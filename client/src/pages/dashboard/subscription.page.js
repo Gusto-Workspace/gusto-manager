@@ -42,33 +42,32 @@ export default function SubscriptionPage(props) {
       description = "";
   }
 
-  function fetchSubscriptionData(restaurantId) {
+  useEffect(() => {
     const token =
       typeof window !== "undefined" ? localStorage.getItem("token") : null;
-    if (!token || !restaurantId) return;
-
+    if (!restaurantContext.isAuth || !token || !restaurantId) return;
+    const request = new AbortController();
     setIsLoading(true);
+    setSubscriptionData({});
     axios
       .get(`${process.env.NEXT_PUBLIC_API_URL}/restaurant-subscription`, {
         params: { restaurantId },
+        signal: request.signal,
       })
       .then((response) => {
+        if (request.signal.aborted) return;
         setSubscriptionData(response.data.subscription || {});
         setIsLoading(false);
       })
       .catch((error) => {
+        if (request.signal.aborted) return;
         console.error(
           "Erreur lors de la récupération de l'abonnement :",
-          error
+          error.response?.status || error.code,
         );
         setIsLoading(false);
       });
-  }
-
-  useEffect(() => {
-    if (restaurantContext.isAuth && restaurantId) {
-      fetchSubscriptionData(restaurantId);
-    }
+    return () => request.abort();
   }, [restaurantContext.isAuth, restaurantId]);
 
   if (!restaurantContext.isAuth) return null;
@@ -83,7 +82,7 @@ export default function SubscriptionPage(props) {
         <div className="flex">
           <NavComponent />
 
-          <div className="tablet:ml-[88px] bg-lightGrey text-darkBlue flex-1 px-2 p-6 mobile:p-6 mobile:px-6 flex flex-col gap-6 min-h-screen">
+          <div className="tablet:ml-[88px] bg-lightGrey text-darkBlue min-w-0 flex-1 px-2 p-6 mobile:p-6 mobile:px-6 flex flex-col gap-6 min-h-screen">
             <SettingsComponent
               dataLoading={restaurantContext.dataLoading}
               setDataLoading={restaurantContext.setDataLoading}

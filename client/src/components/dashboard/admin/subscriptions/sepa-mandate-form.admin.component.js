@@ -10,6 +10,7 @@ export default function SepaMandateForm({
   clientSecret,
   handleSetupSuccess,
   paymentMethodId,
+  onConfirmingChange,
 }) {
   const stripe = useStripe();
   const elements = useElements();
@@ -22,31 +23,31 @@ export default function SepaMandateForm({
     if (!stripe || !elements) return;
 
     setConfirmLoading(true);
+    onConfirmingChange?.(true);
     setErrorMessage("");
 
-    const { error: submitError } = await elements.submit();
-    if (submitError) {
-      setErrorMessage(submitError.message || "Erreur lors du submit()");
+    try {
+      const { error: submitError } = await elements.submit();
+      if (submitError) {
+        setErrorMessage(submitError.message || "Impossible de valider le formulaire Stripe.");
+        return;
+      }
+      const { error, setupIntent } = await stripe.confirmSetup({
+        clientSecret,
+        elements,
+        redirect: "if_required",
+      });
+      if (error) {
+        setErrorMessage(error.message || "Impossible de confirmer le mandat SEPA.");
+        return;
+      }
+      handleSetupSuccess(setupIntent.payment_method);
+    } catch {
+      setErrorMessage("Impossible de confirmer le mandat SEPA.");
+    } finally {
       setConfirmLoading(false);
-      return;
+      onConfirmingChange?.(false);
     }
-
-    const { error, setupIntent } = await stripe.confirmSetup({
-      clientSecret,
-      elements,
-      redirect: "if_required",
-    });
-
-    if (error) {
-      setErrorMessage(
-        error.message || "Erreur inattendue lors de la confirmation du SEPA",
-      );
-      setConfirmLoading(false);
-      return;
-    }
-
-    handleSetupSuccess(setupIntent.payment_method);
-    setConfirmLoading(false);
   }
 
   // Parent gère l’état “bandeau” après confirmation

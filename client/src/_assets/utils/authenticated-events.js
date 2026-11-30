@@ -19,15 +19,13 @@ export function redirectAfterRevokedSession() {
 function waitBeforeRetry(signal) {
   return new Promise((resolve) => {
     if (signal.aborted) return resolve();
-    const timeout = setTimeout(resolve, RETRY_DELAY_MS);
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timeout);
-        resolve();
-      },
-      { once: true },
-    );
+    const done = () => {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timeout = setTimeout(done, RETRY_DELAY_MS);
+    signal.addEventListener("abort", done, { once: true });
   });
 }
 
@@ -68,7 +66,7 @@ async function consumeEventStream(response, signal, onMessage) {
 
 export function createAuthenticatedEventSource(
   url,
-  { getToken = () => localStorage.getItem("token") } = {},
+  { getToken = () => localStorage.getItem("token"), onAuthError = redirectAfterRevokedSession } = {},
 ) {
   const controller = new AbortController();
   let active = true;
@@ -86,7 +84,7 @@ export function createAuthenticatedEventSource(
     while (active && !controller.signal.aborted) {
       const connectionToken = getToken();
       if (!connectionToken) {
-        redirectAfterRevokedSession();
+        onAuthError();
         return;
       }
 
@@ -102,7 +100,7 @@ export function createAuthenticatedEventSource(
 
         if (response.status === 401 || response.status === 403) {
           if (connectionToken !== getToken()) continue;
-          redirectAfterRevokedSession();
+          onAuthError();
           return;
         }
 
@@ -120,7 +118,7 @@ export function createAuthenticatedEventSource(
 
         if (authError) {
           if (connectionToken !== getToken()) continue;
-          redirectAfterRevokedSession();
+          onAuthError();
           return;
         }
       } catch (error) {

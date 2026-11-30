@@ -15,7 +15,7 @@ export default function InvoicesListComponent(props) {
     "w-full rounded-2xl border border-darkBlue/10 bg-white/80 px-4 py-4 tablet:px-6 tablet:py-5 shadow-[0_18px_45px_rgba(19,30,54,0.06)] flex items-center";
   const listWrapCls = "flex flex-col gap-4";
   const itemCls =
-    "w-full rounded-2xl border border-darkBlue/10 bg-white/80 px-4 py-4 tablet:px-6 tablet:py-4 shadow-[0_12px_30px_rgba(19,30,54,0.04)] flex items-center justify-between gap-4";
+    "w-full rounded-2xl border border-darkBlue/10 bg-white/80 px-4 py-4 tablet:px-6 tablet:py-4 shadow-[0_12px_30px_rgba(19,30,54,0.04)] flex flex-wrap items-center justify-between gap-3";
   const dateTextCls = "text-sm tablet:text-base font-medium text-darkBlue";
   const btnDownloadCls =
     "inline-flex items-center justify-center rounded-xl bg-blue px-4 py-2 text-xs tablet:text-sm font-medium text-white shadow hover:bg-blue/90 transition";
@@ -54,28 +54,25 @@ export default function InvoicesListComponent(props) {
       <ul className="flex flex-col gap-3">
         {invoices.map((invoice) => (
           <li key={invoice.id} className={itemCls}>
-            <div className="flex flex-col gap-1">
+            <div className="min-w-0 flex flex-col gap-1">
               <p className={dateTextCls}>
-                {t("text.invoiceDate")} {formatDate(invoice.date)}
+                {invoice.number || t("text.invoiceDate")}
               </p>
-              {invoice.amount && invoice.currency && (
+              {invoice.currency && (
                 <p className="text-xs text-darkBlue/60">
-                  {invoice.amount}{" "}
-                  {invoice.currency === "eur" || invoice.currency === "EUR"
-                    ? "€"
-                    : invoice.currency.toUpperCase()}
+                  {formatDate(invoice.date)} · {new Intl.NumberFormat(locale === "fr" ? "fr-FR" : "en-US", {
+                    style: "currency", currency: invoice.currency.toUpperCase(),
+                  }).format(invoice.amount || 0)}
                 </p>
               )}
+              <p className="text-xs font-medium text-darkBlue/75">{t(`invoiceStatus.${invoice.status}`, { defaultValue: "—" })}</p>
             </div>
 
-            <a
-              href={invoice.download_url}
-              download
-              rel="noopener noreferrer"
-              className={btnDownloadCls}
-            >
-              {t("buttons.download")}
-            </a>
+            {invoice.download_url && (
+              <a href={invoice.download_url} target="_blank" download rel="noopener noreferrer" className={btnDownloadCls}>
+                {t("buttons.download")}
+              </a>
+            )}
           </li>
         ))}
       </ul>

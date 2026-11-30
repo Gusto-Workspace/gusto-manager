@@ -10,6 +10,17 @@
     "invoiceDate": "Invoice dated",
     "noInvoices": "No invoice available"
   },
+  "invoiceStatus": {
+    "paid": "Paid",
+    "open": "Open",
+    "processing": "Processing",
+    "failed": "Payment failed",
+    "overdue": "Overdue",
+    "outstanding": "Outstanding",
+    "action_required": "Action required",
+    "uncollectible": "Uncollectible",
+    "void": "Voided"
+  },
   "buttons": {
     "download": "Download"
   }

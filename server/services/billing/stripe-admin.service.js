@@ -44,7 +44,28 @@ async function listAllStripeInvoices(options = {}) {
   return invoices;
 }
 
+function cachedStripeRead(read, ttl = 15000) {
+  let entry;
+  return {
+    get() {
+      if (entry && Date.now() < entry.expiresAt) return entry.result;
+      const current = { expiresAt: Infinity };
+      entry = current;
+      current.result = Promise.resolve().then(read).then((result) => {
+        current.expiresAt = Date.now() + ttl;
+        return result;
+      }, (error) => {
+        if (entry === current) entry = undefined;
+        throw error;
+      });
+      return current.result;
+    },
+    invalidate() { entry = undefined; },
+  };
+}
+
 module.exports = {
   listAllStripeSubscriptions,
   listAllStripeInvoices,
+  cachedStripeRead,
 };

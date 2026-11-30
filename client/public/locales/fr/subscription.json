@@ -10,6 +10,17 @@
     "invoiceDate": "Facture en date du",
     "noInvoices": "Aucune facture disponible"
   },
+  "invoiceStatus": {
+    "paid": "Payée",
+    "open": "Ouverte",
+    "processing": "En cours de traitement",
+    "failed": "Paiement échoué",
+    "overdue": "Échue",
+    "outstanding": "Impayée",
+    "action_required": "Action requise",
+    "uncollectible": "Irrécouvrable",
+    "void": "Annulée"
+  },
   "buttons": {
     "download": "Télécharger"
   }

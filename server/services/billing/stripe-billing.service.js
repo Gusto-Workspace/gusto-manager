@@ -104,41 +104,6 @@ async function retrieveStripeSubscription(subscriptionId, options = {}) {
   return stripe.subscriptions.retrieve(normalized, options);
 }
 
-function isStripeResourceMissingError(error) {
-  return (
-    error?.code === "resource_missing" ||
-    error?.statusCode === 404 ||
-    error?.raw?.code === "resource_missing"
-  );
-}
-
-async function retrieveStripeSubscriptionOrNull(subscriptionId, options = {}) {
-  try {
-    return await retrieveStripeSubscription(subscriptionId, options);
-  } catch (error) {
-    if (isStripeResourceMissingError(error)) {
-      return null;
-    }
-
-    throw error;
-  }
-}
-
-async function clearStaleMigratedFromSubscriptionId(subscriptionOrId) {
-  const subscriptionId =
-    typeof subscriptionOrId === "string"
-      ? normalizeString(subscriptionOrId)
-      : normalizeString(subscriptionOrId?.id);
-
-  if (!subscriptionId) return null;
-
-  return stripe.subscriptions.update(subscriptionId, {
-    metadata: {
-      migratedFromSubscriptionId: "",
-    },
-  });
-}
-
 function customerIsDedicatedToRestaurant(customer, restaurantId) {
   return (
     normalizeString(customer?.metadata?.restaurant_id) ===
@@ -469,56 +434,6 @@ async function findRestaurantSubscription({
   };
 }
 
-async function listSubscriptionMigrationChain({
-  subscriptionId,
-  maxDepth = 10,
-}) {
-  const chain = [];
-  const visited = new Set();
-  let currentId = normalizeString(subscriptionId);
-  let previousSubscription = null;
-
-  while (currentId && !visited.has(currentId) && chain.length < maxDepth) {
-    visited.add(currentId);
-
-    const subscription = await retrieveStripeSubscriptionOrNull(currentId, {
-      expand: ["latest_invoice"],
-    });
-
-    if (!subscription) {
-      if (
-        previousSubscription &&
-        normalizeString(
-          previousSubscription?.metadata?.migratedFromSubscriptionId,
-        )
-      ) {
-        try {
-          await clearStaleMigratedFromSubscriptionId(previousSubscription);
-          previousSubscription.metadata = {
-            ...(previousSubscription.metadata || {}),
-            migratedFromSubscriptionId: "",
-          };
-        } catch (error) {
-          console.warn(
-            "[stripe-subscription-cleanup] impossible de nettoyer migratedFromSubscriptionId",
-            previousSubscription?.id,
-            error?.message || error,
-          );
-        }
-      }
-      break;
-    }
-
-    chain.push(subscription);
-    previousSubscription = subscription;
-    currentId = normalizeString(
-      subscription?.metadata?.migratedFromSubscriptionId,
-    );
-  }
-
-  return chain;
-}
-
 function getSubscriptionVisibleHistoryStartAt(subscription) {
   return Math.max(
     toTimestampSeconds(subscription?.metadata?.payerHistoryVisibleSince),
@@ -539,48 +454,6 @@ function invoiceBelongsToCurrentPayerHistory({ subscription, invoice }) {
   return toTimestampSeconds(invoice?.created) >= visibleHistoryStartAt;
 }
 
-async function listSubscriptionInvoicesHistory({
-  subscriptionId,
-  maxDepth = 10,
-  limitPerSubscription = 100,
-}) {
-  const chain = await listSubscriptionMigrationChain({
-    subscriptionId,
-    maxDepth,
-  });
-  const invoiceMap = new Map();
-  const currentSubscription = chain[0] || null;
-
-  for (const subscription of chain) {
-    const invoices = await stripe.invoices.list({
-      subscription: subscription.id,
-      limit: limitPerSubscription,
-    });
-
-    invoices.data.forEach((invoice) => {
-      if (!invoice?.id) return;
-      if (
-        currentSubscription &&
-        !invoiceBelongsToCurrentPayerHistory({
-          subscription: currentSubscription,
-          invoice,
-        })
-      ) {
-        return;
-      }
-
-      invoiceMap.set(invoice.id, {
-        ...invoice,
-        sourceSubscriptionId: subscription.id,
-      });
-    });
-  }
-
-  return Array.from(invoiceMap.values()).sort(
-    (a, b) => Number(b?.created || 0) - Number(a?.created || 0),
-  );
-}
-
 async function stripeCustomerUsedByAnyRestaurant(stripeCustomerId) {
   const normalized = normalizeString(stripeCustomerId);
   if (!normalized) return false;
@@ -592,17 +465,13 @@ module.exports = {
   customerIsDedicatedToRestaurant,
   ensureRestaurantStripeCustomer,
   findRestaurantSubscription,
+  getSubscriptionVisibleHistoryStartAt,
   selectRestaurantSubscriptionCandidate,
   invoiceBelongsToCurrentPayerHistory,
   isStripeCustomerDedicatedToRestaurant,
-  listSubscriptionInvoicesHistory,
-  listSubscriptionMigrationChain,
   loadRestaurantBillingContext,
-  clearStaleMigratedFromSubscriptionId,
-  isStripeResourceMissingError,
   retrieveStripeCustomer,
   retrieveStripeSubscription,
-  retrieveStripeSubscriptionOrNull,
   stripeCustomerUsedByAnyRestaurant,
   syncRestaurantStripeCustomer,
 };

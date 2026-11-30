@@ -1,14 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import DoubleSkeletonComponent from "@/components/_shared/skeleton/double-skeleton.component";
-import SimpleSkeletonComponent from "@/components/_shared/skeleton/simple-skeleton.component";
+import BillingDetailsAdminComponent from "./billing-details.admin.component";
+import { BillingBadge, formatBillingCurrency, isClosedSubscription } from "./billing-display";
 import { supportsMultipleQuantity } from "../_shared/utils/subscription-catalog.utils";
 
 import {
   AlertTriangle,
   Ban,
-  ChevronDown,
-  ExternalLink,
   Loader2,
   Mail,
   Pencil,
@@ -22,15 +20,6 @@ import {
 const CLOSE_MS = 280;
 const SWIPE_VELOCITY = 0.6;
 const CLOSE_RATIO = 0.25;
-
-function formatCurrency(amount, currency = "eur") {
-  const numericAmount = Number(amount || 0);
-
-  return new Intl.NumberFormat("fr-FR", {
-    style: "currency",
-    currency: String(currency || "eur").toUpperCase(),
-  }).format(Number.isFinite(numericAmount) ? numericAmount : 0);
-}
 
 function DateCard({ label, value }) {
   return (
@@ -63,25 +52,28 @@ export default function InvoicesDrawerSubscriptionsComponent({
   sub,
   invoices,
   loading,
-  invoicesLoaded,
+  paymentMethod,
+  loadError,
+  selectedInvoice,
+  canManageBilling,
+  onRefresh,
   t,
   fmtStripeDate,
-  statusUi,
   actionErrorMessage,
   resumeLoading,
+  cancelConfirmationOpen,
   onEdit,
   onChangePayer,
   onStop,
   onResumeScheduledStop,
-  onLoadInvoices,
 }) {
   const [isVisible, setIsVisible] = useState(false);
-  const [invoicesOpen, setInvoicesOpen] = useState(false);
   const [isTabletUp, setIsTabletUp] = useState(false);
 
   const prevBodyOverflowRef = useRef("");
   const prevHtmlOverflowRef = useRef("");
   const panelRef = useRef(null);
+  const closeTimeoutRef = useRef(null);
   const [panelH, setPanelH] = useState(null);
   const [dragY, setDragY] = useState(0);
   const dragStateRef = useRef({
@@ -92,11 +84,11 @@ export default function InvoicesDrawerSubscriptionsComponent({
     lastT: 0,
   });
 
-  const restoreScroll = () => {
+  const restoreScroll = useCallback(() => {
     if (typeof document === "undefined") return;
     document.body.style.overflow = prevBodyOverflowRef.current || "";
     document.documentElement.style.overflow = prevHtmlOverflowRef.current || "";
-  };
+  }, []);
 
   const lockScroll = () => {
     if (typeof document === "undefined") return;
@@ -109,7 +101,7 @@ export default function InvoicesDrawerSubscriptionsComponent({
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    const mq = window.matchMedia("(min-width: 768px)");
+    const mq = window.matchMedia("(min-width: 1024px)");
     const update = () => setIsTabletUp(mq.matches);
 
     update();
@@ -135,7 +127,6 @@ export default function InvoicesDrawerSubscriptionsComponent({
     lockScroll();
     setIsVisible(false);
     setDragY(0);
-    setInvoicesOpen(false);
 
     const raf = requestAnimationFrame(() => {
       setIsVisible(true);
@@ -145,16 +136,10 @@ export default function InvoicesDrawerSubscriptionsComponent({
     const onResize = () => requestAnimationFrame(measurePanel);
     window.addEventListener("resize", onResize);
 
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") closeWithAnimation();
-    };
-
-    document.addEventListener("keydown", onKeyDown);
-
     return () => {
       cancelAnimationFrame(raf);
+      clearTimeout(closeTimeoutRef.current);
       window.removeEventListener("resize", onResize);
-      document.removeEventListener("keydown", onKeyDown);
       restoreScroll();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -164,29 +149,28 @@ export default function InvoicesDrawerSubscriptionsComponent({
     if (!open) setIsVisible(false);
   }, [open]);
 
-  useEffect(() => {
-    if (!open || !invoicesOpen || !sub?.id || invoicesLoaded) return;
-    onLoadInvoices?.(sub.id);
-  }, [invoicesLoaded, invoicesOpen, onLoadInvoices, open, sub?.id]);
-
-  function closeWithAnimation() {
+  const closeWithAnimation = useCallback(() => {
     setIsVisible(false);
     setDragY(0);
-
-    setTimeout(() => {
+    clearTimeout(closeTimeoutRef.current);
+    closeTimeoutRef.current = setTimeout(() => {
       restoreScroll();
       onClose?.();
     }, CLOSE_MS);
-  }
+  }, [onClose, restoreScroll]);
 
-  const invoiceStatusUi = useMemo(() => {
-    if (!sub?.displayInvoiceStatus) return null;
-    return statusUi(sub.displayInvoiceStatus);
-  }, [statusUi, sub?.displayInvoiceStatus]);
+  useEffect(() => {
+    if (!open || cancelConfirmationOpen) return;
+    const onKeyDown = (event) => {
+      if (event.key === "Escape" && !event.target.closest?.("dialog[open]")) closeWithAnimation();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open, cancelConfirmationOpen, closeWithAnimation]);
 
-  const periodEnd =
-    sub?.currentPeriodEnd || sub?.nextChargeAt || sub?.cancelAt || 0;
-  const invoiceCount = Array.isArray(invoices) ? invoices.length : 0;
+  const closed = isClosedSubscription(sub);
+  const scheduled = !closed && Boolean(sub?.cancelAt || sub?.cancelAtPeriodEnd);
+  const periodEnd = sub?.cancelAt || sub?.currentPeriodEnd || 0;
   const subscriptionAddons = Array.isArray(sub?.addons) ? sub.addons : [];
 
   if (!open) return null;
@@ -247,7 +231,7 @@ export default function InvoicesDrawerSubscriptionsComponent({
   };
 
   return (
-    <div className="fixed inset-0 z-[160]" role="dialog" aria-modal="true">
+    <div className="fixed inset-0 z-[160] overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="subscription-detail-title">
       <div
         className={`absolute inset-0 bg-darkBlue/30 transition-opacity ease-out ${
           isVisible ? "opacity-100" : "opacity-0"
@@ -303,19 +287,16 @@ export default function InvoicesDrawerSubscriptionsComponent({
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-xs text-darkBlue/50">
-                  {t(
-                    "subscriptions.list.detailsTitle",
-                    "Detail de l'abonnement",
-                  )}
+                  Détail de l’abonnement
                 </p>
 
-                <h3 className="text-base font-semibold text-darkBlue truncate">
+                <h3 id="subscription-detail-title" className="text-base font-semibold text-darkBlue truncate">
                   {sub?.restaurantName ||
                     t("subscriptions.list.noRestaurant", "Restaurant")}
                 </h3>
 
                 <p className="mt-1 text-sm text-darkBlue/55 truncate">
-                  {t("subscriptions.list.owner", "Proprietaire")} :{" "}
+                  {t("subscriptions.list.owner", "Propriétaire")} ·{" "}
                   {sub?.displayOwnerName || "-"}
                 </p>
               </div>
@@ -331,17 +312,18 @@ export default function InvoicesDrawerSubscriptionsComponent({
           </div>
         </div>
 
-        <div className="flex-1 bg-lightGrey overflow-y-auto p-4 hide-scrollbar overscroll-contain">
-          {!sub ? (
+        <div className="flex-1 bg-lightGrey overflow-y-auto overflow-x-hidden p-4 hide-scrollbar overscroll-contain">
+          {!sub && loading ? (
+            <p className="flex items-center gap-2 rounded-xl border border-darkBlue/10 bg-white/75 p-4 text-sm" role="status">
+              <Loader2 className="size-4 animate-spin" /> Chargement de la fiche…
+            </p>
+          ) : !sub ? (
             <div className="rounded-xl border border-darkBlue/10 bg-white/60 p-6 text-center">
               <div className="mx-auto mb-3 flex size-11 items-center justify-center rounded-2xl bg-darkBlue/5">
                 <AlertTriangle className="size-5 text-darkBlue/60" />
               </div>
               <p className="text-sm text-darkBlue/70">
-                {t(
-                  "subscriptions.list.unavailable",
-                  "Cet abonnement n'est plus disponible dans la liste.",
-                )}
+                {loadError || "Cet abonnement est indisponible."}
               </p>
             </div>
           ) : (
@@ -358,7 +340,7 @@ export default function InvoicesDrawerSubscriptionsComponent({
                   </div>
 
                   <span className="inline-flex items-center rounded-full border border-darkBlue/10 bg-white/80 px-3 py-1 text-xs font-semibold text-darkBlue">
-                    {formatCurrency(
+                    {formatBillingCurrency(
                       sub.totalAmount ?? sub.productAmount,
                       sub.totalCurrency || sub.productCurrency || "EUR",
                     )}
@@ -366,14 +348,12 @@ export default function InvoicesDrawerSubscriptionsComponent({
                 </div>
 
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  {invoiceStatusUi ? (
-                    <span className="inline-flex items-center gap-2 rounded-full border border-darkBlue/10 bg-white/80 px-3 py-1 text-xs font-semibold text-darkBlue">
-                      <Receipt className="size-3.5 text-darkBlue/50" />
-                      <span className={invoiceStatusUi.cls}>
-                        {invoiceStatusUi.label}
-                      </span>
-                    </span>
-                  ) : null}
+                  <span className="flex flex-wrap items-center gap-1 text-xs text-darkBlue/70">
+                    <span>Abonnement</span><BillingBadge kind="subscription" status={sub.status} scheduled={scheduled} />
+                  </span>
+                  <span className="flex flex-wrap items-center gap-1 text-xs text-darkBlue/70">
+                    <span>Dernière facture</span><BillingBadge status={sub.displayInvoiceStatus} />
+                  </span>
 
                   {sub.payerChangeRequired ? (
                     <span className="inline-flex items-center gap-2 rounded-full border border-red/20 bg-red/10 px-3 py-1 text-xs font-semibold text-red">
@@ -384,7 +364,7 @@ export default function InvoicesDrawerSubscriptionsComponent({
                     </span>
                   ) : null}
 
-                  {sub.cancelAtPeriodEnd && periodEnd ? (
+                  {scheduled && periodEnd ? (
                     <span className="inline-flex items-center gap-2 rounded-full border border-red/20 bg-red/10 px-3 py-1 text-xs font-semibold text-red">
                       <Ban className="size-3.5" />
                       {t(
@@ -429,16 +409,23 @@ export default function InvoicesDrawerSubscriptionsComponent({
                       }
                     />
                     <DateCard
-                      label={t(
-                        "subscriptions.list.nextCharge",
-                        "Prochaine echeance",
-                      )}
-                      value={
-                        sub.nextChargeAt ? fmtStripeDate(sub.nextChargeAt) : "-"
-                      }
+                      label={closed ? "Date d’annulation" : scheduled ? "Date d’arrêt programmée" : "Prochain prélèvement"}
+                      value={fmtStripeDate(closed ? sub.canceledAt : scheduled ? periodEnd : sub.nextChargeAt)}
                     />
+                    {closed && <DateCard label="Créé le" value={fmtStripeDate(sub.created)} />}
+                    {closed && sub.cancellationReason && (
+                      <div className="min-w-0 rounded-xl border border-darkBlue/10 bg-white/80 px-3 py-3">
+                        <p className="text-xs text-darkBlue/60">Motif Stripe</p>
+                        <p className="mt-1 break-words text-sm font-semibold">
+                          {{ payment_failed: "Échec de paiement", cancellation_requested: "Annulation demandée", payment_disputed: "Paiement contesté" }[sub.cancellationReason] || sub.cancellationReason}
+                        </p>
+                      </div>
+                    )}
                   </div>
 
+                  {closed && (sub.cancellationComment || sub.cancellationFeedback) && (
+                    <p className="break-words text-sm text-darkBlue/75">{sub.cancellationComment || sub.cancellationFeedback}</p>
+                  )}
                   {subscriptionAddons.length > 0 ? (
                     <div className="rounded-xl border border-darkBlue/10 bg-white/80 px-3 py-3">
                       <div className="flex items-start gap-2">
@@ -472,119 +459,15 @@ export default function InvoicesDrawerSubscriptionsComponent({
                 </div>
               </div>
 
-              <div className="mt-4 rounded-2xl bg-white/60 border border-darkBlue/10 shadow-sm overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setInvoicesOpen((current) => !current)}
-                  className="w-full p-4 flex items-center justify-between gap-3 text-left"
-                >
-                  <p className="text-sm font-semibold text-darkBlue">
-                    {t("subscriptions.list.invoicesTitle", "Factures")}
-                  </p>
-
-                  <div className="inline-flex items-center gap-2">
-                    {loading ? (
-                      <Loader2 className="size-4 animate-spin text-darkBlue/50" />
-                    ) : null}
-                    <ChevronDown
-                      className={`size-4 text-darkBlue/50 transition-transform ${
-                        invoicesOpen ? "rotate-180" : ""
-                      }`}
-                    />
-                  </div>
-                </button>
-
-                {invoicesOpen ? (
-                  <div className="px-4 pb-4">
-                    {loading ? (
-                      <div className="rounded-2xl border border-darkBlue/10 bg-white/70 p-4">
-                        <div className="flex flex-col gap-3">
-                          <DoubleSkeletonComponent
-                            justify="justify-start"
-                            height="h-4"
-                          />
-                          <SimpleSkeletonComponent height="h-4" />
-                          <SimpleSkeletonComponent height="h-4" />
-                        </div>
-                      </div>
-                    ) : invoiceCount === 0 ? (
-                      <div className="rounded-xl border border-darkBlue/10 bg-white/70 p-6 text-center">
-                        <div className="mx-auto mb-3 flex size-11 items-center justify-center rounded-2xl bg-darkBlue/5">
-                          <AlertTriangle className="size-5 text-darkBlue/60" />
-                        </div>
-                        <p className="text-sm text-darkBlue/70">
-                          {t(
-                            "subscriptions.list.noInvoices",
-                            "Aucune facture a afficher.",
-                          )}
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="max-h-[320px] overflow-y-auto pr-1 hide-scrollbar">
-                        <ul className="flex flex-col gap-2">
-                          {invoices.map((invoice) => {
-                            const invoiceUi = statusUi(invoice.status);
-                            const amount = Number(
-                              invoice.amount_paid ??
-                                invoice.amount_due ??
-                                invoice.total ??
-                                0,
-                            );
-
-                            return (
-                              <li
-                                key={invoice.id}
-                                className="rounded-xl border border-darkBlue/10 bg-white/75 p-3"
-                              >
-                                <div className="flex items-start justify-between gap-3">
-                                  <div className="min-w-0 space-y-1">
-                                    <p className="text-sm font-semibold text-darkBlue">
-                                      {fmtStripeDate(invoice.created)}
-                                    </p>
-                                    <p className="text-sm text-darkBlue/80">
-                                      {formatCurrency(
-                                        amount / 100,
-                                        invoice.currency || "EUR",
-                                      )}
-                                    </p>
-                                    <p className="text-xs font-semibold text-darkBlue/60">
-                                      <span className={invoiceUi.cls}>
-                                        {invoiceUi.label}
-                                      </span>
-                                    </p>
-                                  </div>
-
-                                  {invoice.invoice_pdf ? (
-                                    <a
-                                      href={invoice.invoice_pdf}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-blue/20 bg-blue/10 px-3 py-2 text-sm font-semibold text-blue transition hover:bg-blue/15"
-                                    >
-                                      <ExternalLink className="size-4" />
-                                      {t("subscriptions.list.download", "PDF")}
-                                    </a>
-                                  ) : (
-                                    <span className="text-xs text-darkBlue/35">
-                                      -
-                                    </span>
-                                  )}
-                                </div>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                ) : null}
-              </div>
+              <BillingDetailsAdminComponent subscription={sub} invoices={invoices} paymentMethod={paymentMethod}
+                loading={loading} loadError={loadError} selectedInvoice={selectedInvoice}
+                canManageBilling={canManageBilling} onRefresh={onRefresh} />
             </>
           )}
         </div>
 
         <div className="border-t border-darkBlue/10 bg-white/70 px-4 py-4 pb-[calc(env(safe-area-inset-bottom)+16px)]">
-          {sub ? (
+          {sub && !closed ? (
             <>
               <p className="text-xs text-darkBlue/50 mb-3">
                 {t("subscriptions.list.actionsTitle", "Actions")}
@@ -596,7 +479,7 @@ export default function InvoicesDrawerSubscriptionsComponent({
                 </div>
               ) : null}
 
-              <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => onEdit?.(sub.id)}
@@ -617,12 +500,12 @@ export default function InvoicesDrawerSubscriptionsComponent({
                   </button>
                 ) : null}
 
-                {sub.cancelAtPeriodEnd ? (
+                {scheduled ? (
                   <>
                     <button
                       type="button"
                       onClick={() => onResumeScheduledStop?.(sub.id)}
-                      disabled={resumeLoading}
+                      disabled={resumeLoading || !sub.cancelAtPeriodEnd}
                       className="inline-flex items-center justify-center gap-2 rounded-xl border border-green/20 bg-green/10 px-4 py-3 text-sm font-semibold text-green transition hover:bg-green/15 disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {resumeLoading ? (
@@ -635,7 +518,7 @@ export default function InvoicesDrawerSubscriptionsComponent({
                           <RefreshCcw className="size-4" />
                           {t(
                             "subscriptions.list.resumeScheduledStop",
-                            "Annuler l'arret programme",
+                            "Annuler l’arrêt programmé",
                           )}
                         </>
                       )}
@@ -647,7 +530,7 @@ export default function InvoicesDrawerSubscriptionsComponent({
                       className="inline-flex items-center justify-center gap-2 rounded-xl border border-red/20 bg-white px-4 py-3 text-sm font-semibold text-red transition hover:bg-red/5"
                     >
                       <Ban className="size-4" />
-                      {t("subscriptions.list.stopNow", "Arreter immediatement")}
+                      {t("subscriptions.list.stopNow", "Arrêter immédiatement")}
                     </button>
                   </>
                 ) : (
@@ -657,7 +540,7 @@ export default function InvoicesDrawerSubscriptionsComponent({
                     className="inline-flex items-center justify-center gap-2 rounded-xl border border-red/20 bg-white px-4 py-3 text-sm font-semibold text-red transition hover:bg-red/5"
                   >
                     <Ban className="size-4" />
-                    {t("subscriptions.list.stop", "Arreter l'abonnement")}
+                    {t("subscriptions.list.stop", "Arrêter l’abonnement")}
                   </button>
                 )}
               </div>

@@ -548,9 +548,8 @@ async function ensureExpandedSubscription(subscriptionOrId) {
   });
 }
 
-async function buildSubscriptionItemSummaries(subscriptionOrId) {
+async function buildSubscriptionItemSummaries(subscriptionOrId, productCache = new Map()) {
   const subscription = await ensureExpandedSubscription(subscriptionOrId);
-  const productCache = new Map();
 
   const items = await Promise.all(
     (subscription?.items?.data || []).map(async (item, index) => {
@@ -830,9 +829,9 @@ function buildScheduledRemovalState({ schedule, summary } = {}) {
     }));
 }
 
-async function buildSubscriptionSummary(subscriptionOrId) {
+async function buildSubscriptionSummary(subscriptionOrId, productCache) {
   const subscription = await ensureExpandedSubscription(subscriptionOrId);
-  const allItems = await buildSubscriptionItemSummaries(subscription);
+  const allItems = await buildSubscriptionItemSummaries(subscription, productCache);
   return buildSubscriptionSummaryFromItems(allItems, subscription);
 }
 

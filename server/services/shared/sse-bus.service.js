@@ -1,5 +1,6 @@
 const clientsPerRestaurant = new Map();
 const authenticateToken = require("../../middleware/authentificate-token");
+const authenticateAdmin = require("../../middleware/authenticate-admin");
 const EmployeeModel = require("../../models/employee.model");
 const RestaurantModel = require("../../models/restaurant.model");
 const {
@@ -10,6 +11,8 @@ const {
   canAccessReservationArrivals,
   omitReservationArrival,
 } = require("../reservations/reservation-arrival.service");
+
+const ADMIN_BILLING_CHANNEL = "admin:billing";
 
 function addClient(restaurantId, res) {
   const key = String(restaurantId);
@@ -271,10 +274,53 @@ function mountSseRoute(appOrRouter, opts = {}) {
   });
 }
 
+function mountAdminBillingSseRoute(app) {
+  app.get("/api/admin/billing-events", authenticateAdmin, (req, res) => {
+    res.set({
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-store",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    addClient(ADMIN_BILLING_CHANNEL, res);
+    res.write(": connected\n\n");
+    let checking = false;
+    const heartbeat = setInterval(async () => {
+      if (checking || res.writableEnded) return;
+      checking = true;
+      try {
+        // Recheck through the same middleware with a fresh request so its
+        // per-request authorization cache cannot mask a revoked session.
+        const authStatus = await new Promise((resolve, reject) => authenticateAdmin(
+          { headers: req.headers },
+          { status(code) { this.statusCode = code; return this; }, json() { resolve(this.statusCode); } },
+          () => resolve(200),
+        ).catch(reject));
+        if (res.writableEnded || res.destroyed) return;
+        if (authStatus !== 200) {
+          if (authStatus === 403) res.write("event: auth_error\ndata: {}\n\n");
+          return res.end();
+        }
+        res.write(":\n\n");
+      } catch {
+        if (!res.writableEnded && !res.destroyed) res.end();
+      } finally {
+        checking = false;
+      }
+    }, 25000);
+    res.once("close", () => {
+      clearInterval(heartbeat);
+      removeClient(ADMIN_BILLING_CHANNEL, res);
+    });
+  });
+}
+
 module.exports = {
   // public
   mountSseRoute,
+  mountAdminBillingSseRoute,
   broadcastToRestaurant,
+  ADMIN_BILLING_CHANNEL,
 
   // pour tests si besoin
   _addClient: addClient,

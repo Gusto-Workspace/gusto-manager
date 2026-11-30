@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { useRouter } from "next/router";
 import { serverSideTranslations } from "next-i18next/serverSideTranslations";
 import FormAdminComponent from "@/components/dashboard/admin/_shared/form/form.admin.component";
+import { adminLoginDestination } from "@/components/dashboard/admin/_shared/utils/admin-auth.utils";
 
 export default function AdminLoginPage() {
   const router = useRouter();
@@ -10,8 +11,8 @@ export default function AdminLoginPage() {
   useEffect(() => {
     const token = localStorage.getItem("admin-token");
 
-    if (token) {
-      router.replace("/dashboard/admin");
+    if (token && router.isReady) {
+      router.replace(adminLoginDestination(router.query));
     }
   }, [router]);
 

@@ -743,6 +743,7 @@ const restaurantSchema = new mongoose.Schema({
   website: { type: String },
   stripeSecretKey: { type: String },
   stripeCustomerId: { type: String, default: "" },
+  billingHistoryVisibleSince: { type: Date, select: false },
   social_media: { type: socialMediaSchema, default: {} },
   owner_id: {
     type: mongoose.Schema.Types.ObjectId,

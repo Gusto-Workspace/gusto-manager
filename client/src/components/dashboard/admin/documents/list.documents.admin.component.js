@@ -4,6 +4,7 @@ import axios from "axios";
 import SimpleSkeletonComponent from "@/components/_shared/skeleton/simple-skeleton.component";
 import DoubleSkeletonComponent from "@/components/_shared/skeleton/double-skeleton.component";
 import PageHeaderAdminComponent from "../_shared/page-header.admin.component";
+import { AdminListFilters, AdminListTable, adminListSelectClass, adminListRowClass, adminListActionClass, adminListIconClass } from "../_shared/admin-list.component";
 
 import {
   Plus,
@@ -17,7 +18,6 @@ import {
   FileDown,
   RefreshCw,
   Search,
-  X,
 } from "lucide-react";
 
 function normalizeSearchValue(value) {
@@ -275,34 +275,13 @@ export default function ListDocumentsAdminComponent(props) {
       />
 
       {!props?.loading && documents.length > 0 ? (
-        <div className="flex flex-col gap-2 rounded-2xl border border-darkBlue/10 bg-white/50 p-3 shadow-sm midTablet:flex-row midTablet:items-center">
-          <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-darkBlue/40" />
-            <input
-              type="search"
-              value={searchTerm}
-              onChange={(event) => setSearchTerm(event.target.value)}
-              placeholder="Rechercher par numéro, restaurant, contact…"
-              aria-label="Rechercher un document"
-              className="h-11 w-full rounded-xl border border-darkBlue/10 bg-white py-2 pl-10 pr-10 text-sm text-darkBlue outline-none transition placeholder:text-darkBlue/40 focus:border-blue/50 focus:ring-2 focus:ring-blue/20"
-            />
-            {searchTerm ? (
-              <button
-                type="button"
-                onClick={() => setSearchTerm("")}
-                className="absolute right-3 top-1/2 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-lg text-darkBlue/45 transition hover:bg-darkBlue/5 hover:text-darkBlue"
-                aria-label="Effacer la recherche"
-              >
-                <X className="size-4" />
-              </button>
-            ) : null}
-          </div>
-
+        <AdminListFilters search={searchTerm} onSearch={setSearchTerm}
+          placeholder="Rechercher par numéro, restaurant, contact…" label="Rechercher un document">
           <select
             value={typeFilter}
             onChange={(event) => setTypeFilter(event.target.value)}
             aria-label="Filtrer par type de document"
-            className="h-11 rounded-xl border border-darkBlue/10 bg-white px-3 text-sm text-darkBlue outline-none transition focus:border-blue/50 focus:ring-2 focus:ring-blue/20"
+            className={adminListSelectClass}
           >
             <option value="ALL">Tous les types</option>
             <option value="QUOTE">Devis</option>
@@ -314,7 +293,7 @@ export default function ListDocumentsAdminComponent(props) {
             value={statusFilter}
             onChange={(event) => setStatusFilter(event.target.value)}
             aria-label="Filtrer par statut du document"
-            className="h-11 rounded-xl border border-darkBlue/10 bg-white px-3 text-sm text-darkBlue outline-none transition focus:border-blue/50 focus:ring-2 focus:ring-blue/20"
+            className={adminListSelectClass}
           >
             <option value="ALL">Tous les statuts</option>
             <option value="DRAFT">Brouillons</option>
@@ -324,7 +303,7 @@ export default function ListDocumentsAdminComponent(props) {
             <option value="PAID">Factures payées</option>
             <option value="CANCELLED">Factures annulées</option>
           </select>
-        </div>
+        </AdminListFilters>
       ) : null}
 
       {/* Content */}
@@ -361,17 +340,12 @@ export default function ListDocumentsAdminComponent(props) {
             </button>
           </div>
         ) : (
-          <div className="overflow-hidden rounded-2xl border border-darkBlue/10 bg-white/75 shadow-sm">
-          <table className="block w-full text-left text-sm tablet:table tablet:table-fixed">
-            <thead className="sr-only bg-lightGrey/65 text-xs font-semibold text-darkBlue/75 tablet:not-sr-only tablet:table-header-group">
-              <tr>
-                <th scope="col" className="w-[24%] px-4 py-3">Document</th>
-                <th scope="col" className="w-[25%] px-4 py-3">Restaurant et contact</th>
-                <th scope="col" className="w-[13%] px-4 py-3">Statut</th>
-                <th scope="col" className="px-4 py-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="block divide-y divide-darkBlue/10 tablet:table-row-group">
+          <AdminListTable columns={[
+            { label: "Document", className: "w-[24%]" },
+            { label: "Restaurant et contact", className: "w-[25%]" },
+            { label: "Statut", className: "w-[13%]" },
+            { label: "Actions", className: "text-right" },
+          ]}>
             {filteredDocuments.map((doc) => {
               const isConfirming = docToDelete === doc._id;
 
@@ -400,11 +374,11 @@ export default function ListDocumentsAdminComponent(props) {
               return (
                 <tr
                   key={doc._id}
-                  className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-4 py-3 hover:bg-lightGrey/50 tablet:table-row tablet:[&>td]:border-t tablet:[&>td]:border-darkBlue/10 tablet:[&>td]:px-4 tablet:[&>td]:py-3"
+                  className={`${adminListRowClass} grid-cols-[minmax(0,1fr)_auto]`}
                 >
                   <td className="block min-w-0 tablet:table-cell">
                     <button type="button" onClick={() => goToEdit(doc)} className="flex max-w-full items-center gap-2 text-left hover:text-blue">
-                      <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-blue/10 text-blue">
+                      <span className={adminListIconClass}>
                         <FileText className="size-4" aria-hidden="true" />
                       </span>
                       <span className="min-w-0">
@@ -427,7 +401,7 @@ export default function ListDocumentsAdminComponent(props) {
 
                         <button
                           onClick={() => goToEdit(doc)}
-                          className="inline-flex items-center justify-center rounded-xl border border-darkBlue/10 bg-white hover:bg-darkBlue/5 transition p-2"
+                          className={adminListActionClass}
                           aria-label={
                             doc.status === "DRAFT" ? "Modifier" : "Voir"
                           }
@@ -539,9 +513,7 @@ export default function ListDocumentsAdminComponent(props) {
                 </tr>
               );
             })}
-            </tbody>
-          </table>
-          </div>
+          </AdminListTable>
         )}
       </div>
     </section>
