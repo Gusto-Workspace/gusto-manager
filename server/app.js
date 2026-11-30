@@ -14,7 +14,8 @@ const express = require("express");
 const http = require("http");
 const cors = require("cors");
 const mongoose = require("mongoose");
-const { mountSseRoute } = require("./services/shared/sse-bus.service");
+const { mountSseRoute, mountAdminBillingSseRoute } = require("./services/shared/sse-bus.service");
+const stripeBillingWebhook = require("./routes/stripe-billing-webhook.routes");
 
 // APP
 const app = express();
@@ -35,6 +36,9 @@ mongoose
   .connect(process.env.CONNECTION_STRING, { connectTimeoutMS: 5000 })
   .then(() => {
     console.log("Connected to MongoDB BDD");
+    if (process.env.STRIPE_BILLING_WEBHOOK_SECRET) {
+      stripeBillingWebhook.resumeBillingAlerts().catch((error) => console.error("[billing-alert-resume]", error.code || error.name));
+    }
     try {
       require("./services/callsense/cron/callsense-metering.service");
     } catch (error) {
@@ -87,6 +91,7 @@ app.use(
 app.options("*", cors());
 
 // JSON
+app.use("/api", stripeBillingWebhook);
 app.post(
   "/api/restaurants/:restaurantId/employees/:employeeId/shifts/batch",
   express.json({ limit: "3mb" }),
@@ -101,6 +106,7 @@ app.use(express.json());
 
 // SSE BUS
 mountSseRoute(app);
+mountAdminBillingSseRoute(app);
 
 // ROUTES
 const apiRoutes = "/api";

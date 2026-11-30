@@ -18,3 +18,16 @@ export function getAdminAuthConfig(config = {}) {
     },
   };
 }
+
+export function subscriptionLinkQuery({ subscription, invoice } = {}) {
+  if (typeof subscription !== "string" || !/^sub_[a-zA-Z0-9_]+$/.test(subscription)) return {};
+  return {
+    subscription,
+    ...(typeof invoice === "string" && /^in_[a-zA-Z0-9_]+$/.test(invoice) && { invoice }),
+  };
+}
+
+export function adminLoginDestination(query) {
+  const target = subscriptionLinkQuery(query);
+  return target.subscription ? { pathname: "/dashboard/admin/subscriptions", query: target } : "/dashboard/admin";
+}

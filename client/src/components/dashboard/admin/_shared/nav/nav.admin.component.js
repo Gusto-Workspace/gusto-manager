@@ -1,9 +1,10 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useContext } from "react";
 import { useRouter } from "next/router";
 import Link from "next/link";
 import Image from "next/image";
 import { useTranslation } from "next-i18next";
 import { BriefcaseBusiness, ChevronRight, LogOut } from "lucide-react";
+import { GlobalContext } from "@/contexts/global.context";
 
 import {
   AnalyticsSvg,
@@ -47,7 +48,15 @@ function CommercialIcon({ width, height, strokeColor }) {
 export default function NavAdminComponent() {
   const { t } = useTranslation("admin");
   const router = useRouter();
-  return <DashboardSidebar items={ADMIN_NAV_ITEMS.map((item) => ({ ...item, label: t(item.label) }))} root="/dashboard/admin" logoutLabel={t("buttons.logout")}
+  const count = useContext(GlobalContext)?.adminContext?.billingAttentionCount || 0;
+  const items = ADMIN_NAV_ITEMS.map((item) => ({
+    ...item,
+    label: t(item.label),
+    ...(item.label === "nav.subscriptions" && count > 0 && {
+      badge: count, badgeLabel: `${count} facture${count === 1 ? "" : "s"} à régulariser`,
+    }),
+  }));
+  return <DashboardSidebar items={items} root="/dashboard/admin" logoutLabel={t("buttons.logout")}
     onLogout={() => { localStorage.removeItem("admin-token"); router.push("/dashboard/admin/login"); }} />;
 }
 
@@ -336,8 +345,9 @@ export function DashboardSidebar({ items, root, logoutLabel, onLogout, label, me
 
           {/* Items */}
           <ul className={navListCls}>
-            {items.map(({ href, label, Icon }) => {
+            {items.map(({ href, label, Icon, badge, badgeLabel }) => {
               const active = isActive(href);
+              const badgeClass = "inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-red/20 px-1.5 py-0.5 text-xs font-semibold leading-none text-darkBlue";
 
               const itemCls = [
                 navItemBaseCls,
@@ -353,9 +363,10 @@ export function DashboardSidebar({ items, root, logoutLabel, onLogout, label, me
                     href={href}
                     onClick={(e) => handleLinkClick(e, href)}
                     aria-current={active ? "page" : undefined}
+                    aria-label={badge ? `${label}, ${badgeLabel}` : undefined}
                     className={itemCls}
                   >
-                    <div className={iconSlotCls}>
+                    <div className={`${iconSlotCls} relative`}>
                       <div
                         className={`${iconChipBase} ${
                           active ? iconChipActive : iconChipInactive
@@ -368,9 +379,17 @@ export function DashboardSidebar({ items, root, logoutLabel, onLogout, label, me
                           strokeColor={active ? "white" : "#131E3699"}
                         />
                       </div>
+                      {badge && !navIsExpanded ? (
+                        <span aria-hidden="true" className={`${badgeClass} absolute right-1 top-0 border border-white bg-red`}>{badge}</span>
+                      ) : null}
                     </div>
 
-                    <span className={navLabelCls}>{label}</span>
+                    {badge && navIsExpanded ? (
+                      <span className={`${navLabelCls} flex items-center gap-2`}>
+                        <span className="truncate">{label}</span>
+                        <span aria-hidden="true" className={badgeClass}>{badge}</span>
+                      </span>
+                    ) : <span className={navLabelCls}>{label}</span>}
                   </Link>
                 </li>
               );

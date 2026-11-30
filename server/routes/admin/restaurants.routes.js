@@ -346,6 +346,7 @@ router.put("/admin/restaurants/:id", requireSuperAdmin, async (req, res) => {
       return res.status(404).json({ message: "Restaurant non trouvé" });
     }
 
+    const previousOwnerId = String(restaurant.owner_id || "");
     let previousOwner = null;
     let currentOwner = null;
     let shouldEnsureRestaurantCustomer = false;
@@ -482,6 +483,9 @@ router.put("/admin/restaurants/:id", requireSuperAdmin, async (req, res) => {
       }
     }
 
+    if (currentOwner && previousOwnerId !== String(currentOwner._id)) {
+      restaurant.billingHistoryVisibleSince = new Date();
+    }
     await saveRestaurantWithEstablishment(restaurant);
 
     if (shouldEnsureRestaurantCustomer && currentOwner) {

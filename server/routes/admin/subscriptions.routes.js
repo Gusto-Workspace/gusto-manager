@@ -8,21 +8,24 @@ const authenticateAdmin = require("../../middleware/authenticate-admin");
 const { hasAdminBackofficeAccess, requireSuperAdmin } = authenticateAdmin;
 const RestaurantModel = require("../../models/restaurant.model");
 const DocumentModel = require("../../models/document.model");
+const BillingOperation = require("../../models/billing-operation.model");
 const {
-  listAllStripeSubscriptions,
-} = require("../../services/billing/stripe-admin.service");
+  stripeId, terminalSubscription, subscriptionsCache, outstandingCache, invoiceSubscriptionId,
+  invoiceMatchesSubscription, invoicePaymentState, listRestaurantInvoices, invalidateBillingReads,
+} = require("../../services/billing/stripe-restaurant-invoices.service");
 const {
-  clearStaleMigratedFromSubscriptionId,
+  resolveSubscription, currentPaymentMethodId, describePaymentMethod, canReplaceSepa,
+  createInlineSepaSetup, applySepaUpdate, getSubscriptionPaymentOptions,
+  selectSubscriptionPaymentMethod, getInvoicePaymentOptions, retryInvoice,
+} = require("../../services/billing/stripe-billing-actions.service");
+const {
   ensureRestaurantStripeCustomer,
   customerIsDedicatedToRestaurant,
   findRestaurantSubscription,
-  invoiceBelongsToCurrentPayerHistory,
   isStripeCustomerDedicatedToRestaurant,
-  listSubscriptionInvoicesHistory,
   loadRestaurantBillingContext,
   retrieveStripeCustomer,
   retrieveStripeSubscription,
-  retrieveStripeSubscriptionOrNull,
 } = require("../../services/billing/stripe-billing.service");
 const {
   SMS_ADDON_CODE,
@@ -1347,6 +1350,7 @@ router.post("/admin/create-subscription-sepa", async (req, res) => {
       );
     }
 
+    invalidateBillingReads();
     res.status(201).json({
       message:
         "Abonnement SEPA créé avec succès. Le paiement sera prélevé automatiquement.",
@@ -1381,192 +1385,173 @@ router.post("/admin/create-subscription-sepa", async (req, res) => {
 //   }
 // });
 
-// GET ALL SUBSCRIPTIONS FROM OWNERS
+async function subscriptionRow(subscription, restaurantId, restaurant, invoice, productCache) {
+  const summary = await buildSubscriptionSummary(subscription, productCache);
+  const owner = restaurant?.owner_id;
+  const currentPeriodEnd = getSubscriptionPeriodEnd(subscription);
+  const billingMode = restaurant?.stripeCustomerId === stripeId(subscription.customer)
+    ? "restaurant_customer" : "legacy_customer";
+  const payerOwnerId = normalizeString(subscription.metadata?.payerOwnerId);
+  const restaurantOwnerId = String(owner?._id || "");
+  const payerChangeRequired = billingMode === "restaurant_customer" &&
+    (subscription.metadata?.payerChangeRequired === "true" ||
+      (payerOwnerId && restaurantOwnerId && payerOwnerId !== restaurantOwnerId));
+  const scheduledEnd = subscription.cancel_at || (subscription.cancel_at_period_end ? currentPeriodEnd : 0);
+  const nextChargeAt = !terminalSubscription(subscription) && !scheduledEnd &&
+    subscription.collection_method === "charge_automatically" && !subscription.pause_collection &&
+    ["active", "trialing", "past_due"].includes(subscription.status) && currentPeriodEnd > Date.now() / 1000
+    ? currentPeriodEnd : 0;
+  const periodsPerMonth = { year: 1 / 12, month: 1, week: 52 / 12, day: 365 / 12 };
+  const monthlyAmount = summary.items.reduce((sum, item) => sum +
+    item.totalAmount * (periodsPerMonth[item.interval] || 0) / item.intervalCount, 0);
+
+  return {
+    id: subscription.id,
+    status: subscription.status,
+    created: subscription.created,
+    ...serializeSubscriptionSummary(summary),
+    totalCurrency: summary.currency,
+    monthlyAmount,
+    addonCount: summary.addons.length,
+    restaurantId,
+    restaurantName: restaurant?.name || subscription.metadata?.restaurantName || subscription.latest_invoice?.customer_name,
+    displayOwnerName: buildPersonName(owner) || subscription.metadata?.payerOwnerName || subscription.latest_invoice?.customer_name,
+    displayCustomerEmail: owner?.email || subscription.metadata?.payerOwnerEmail || subscription.latest_invoice?.customer_email,
+    displayInvoiceStatus: invoice?.status || "",
+    displayLastInvoiceAt: invoice?.created || 0,
+    invoiceAttentionCount: 0,
+    nextChargeAt,
+    currentPeriodEnd,
+    cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
+    cancelAt: scheduledEnd,
+    canceledAt: terminalSubscription(subscription) ? subscription.ended_at || subscription.canceled_at || 0 : 0,
+    cancellationReason: subscription.cancellation_details?.reason || "",
+    cancellationFeedback: subscription.cancellation_details?.feedback || "",
+    cancellationComment: subscription.cancellation_details?.comment || "",
+    billingMode,
+    payerChangeRequired,
+    canReplacePaymentMethod: canReplaceSepa({ subscription, restaurant }),
+  };
+}
+
+const billingRestaurants = (ids) => RestaurantModel.find(
+  { _id: { $in: ids } }, "_id name stripeCustomerId owner_id",
+).select("+billingHistoryVisibleSince").populate("owner_id", "firstname lastname email").lean();
+
+function searchValue(value) {
+  return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[’‘]/g, "'").toLowerCase().trim();
+}
+
+function invoicesNeedingAttention(index, { invoices, payments }, restaurantIds) {
+  const attention = new Map();
+  for (const invoice of invoices) {
+    const entry = index.byId.get(invoiceSubscriptionId(invoice));
+    if (!entry || !restaurantIds.has(entry.restaurantId) ||
+        !invoiceMatchesSubscription(invoice, entry.subscription, entry.restaurantId)) continue;
+    const display = invoicePaymentState(invoice, payments.get(invoice.id), entry.subscription);
+    if (display.needsAttention) attention.set(invoice.id, { ...display, entry });
+  }
+  return attention;
+}
+
+router.get("/admin/billing-attention-count", async (_req, res) => {
+  try {
+    const [index, outstanding] = await Promise.all([subscriptionsCache.get(), outstandingCache.get()]);
+    const restaurants = await RestaurantModel.find({ _id: { $in: [...index.byRestaurant.keys()] } }, "_id").lean();
+    const count = invoicesNeedingAttention(index, outstanding, new Set(restaurants.map(({ _id }) => String(_id)))).size;
+    res.json({ count });
+  } catch (error) {
+    console.error("[billing] Compteur indisponible", error.code || error.name);
+    res.status(503).json({ message: "Compteur de factures momentanément indisponible." });
+  }
+});
+
 router.get("/admin/all-subscriptions", async (req, res) => {
   try {
-    const requestedPage = req.query.page;
-    const requestedLimit = req.query.limit;
-    const subscriptions = await listAllStripeSubscriptions({
-      expand: ["data.items.data.price", "data.latest_invoice"],
-    });
-
-    const restaurantIds = uniqueNonEmpty(
-      subscriptions.map((subscription) => subscription?.metadata?.restaurantId),
-    );
-    const restaurants = await RestaurantModel.find(
-      { _id: { $in: restaurantIds } },
-      "_id name stripeCustomerId owner_id",
-    )
-      .populate("owner_id", "firstname lastname email")
-      .lean();
-    const restaurantById = new Map(
-      restaurants.map((restaurant) => [restaurant._id.toString(), restaurant]),
-    );
-
-    const migratedFromSubscriptionIds = uniqueNonEmpty(
-      subscriptions.map(
-        (subscription) => subscription?.metadata?.migratedFromSubscriptionId,
-      ),
-    );
-    const migratedFromPairs = await Promise.all(
-      migratedFromSubscriptionIds.map(async (subscriptionId) => [
-        subscriptionId,
-        await retrieveStripeSubscriptionOrNull(subscriptionId, {
-          expand: ["latest_invoice"],
-        }),
-      ]),
-    );
-    const migratedFromSubscriptionById = new Map(migratedFromPairs);
-    const staleMigratedFromSubscriptionIds = new Set(
-      migratedFromPairs
-        .filter(([, migratedSubscription]) => !migratedSubscription)
-        .map(([subscriptionId]) => normalizeString(subscriptionId))
-        .filter(Boolean),
-    );
-
-    if (staleMigratedFromSubscriptionIds.size > 0) {
-      await Promise.all(
-        subscriptions.map(async (subscription) => {
-          const migratedFromSubscriptionId = normalizeString(
-            subscription?.metadata?.migratedFromSubscriptionId,
-          );
-
-          if (
-            !staleMigratedFromSubscriptionIds.has(migratedFromSubscriptionId)
-          ) {
-            return;
-          }
-
-          try {
-            await clearStaleMigratedFromSubscriptionId(subscription);
-            subscription.metadata = {
-              ...(subscription.metadata || {}),
-              migratedFromSubscriptionId: "",
-            };
-          } catch (error) {
-            console.warn(
-              "[stripe-subscription-cleanup] impossible de nettoyer migratedFromSubscriptionId",
-              subscription?.id,
-              error?.message || error,
-            );
-          }
-        }),
-      );
+    const { page, limit, tab, search, status, sort } = req.query;
+    const [index, outstanding] = await Promise.all([
+      subscriptionsCache.get(), outstandingCache.get(),
+    ]);
+    const entries = [...index.byId.values()];
+    const liveIds = entries.filter(({ subscription }) => !terminalSubscription(subscription))
+      .map(({ subscription }) => subscription.id);
+    const [restaurants, methodAlerts] = await Promise.all([
+      billingRestaurants([...index.byRestaurant.keys()]),
+      ["attention", "canceled"].includes(tab) || !liveIds.length ? [] : BillingOperation.find({
+        kind: "billing_method_alert", subscriptionId: { $in: liveIds },
+      }, "subscriptionId paymentMethodId").lean(),
+    ]);
+    const byId = new Map(restaurants.map((restaurant) => [String(restaurant._id), restaurant]));
+    const methodAlertsBySub = new Set(methodAlerts.filter(({ subscriptionId, paymentMethodId }) =>
+      stripeId(index.byId.get(subscriptionId)?.subscription.default_payment_method) === paymentMethodId,
+    ).map(({ subscriptionId }) => subscriptionId));
+    const attention = invoicesNeedingAttention(index, outstanding, byId);
+    const attentionCounts = new Map();
+    for (const { sourceSubscriptionId: subscriptionId } of attention.values()) {
+      attentionCounts.set(subscriptionId, (attentionCounts.get(subscriptionId) || 0) + 1);
     }
 
-    const customerIds = uniqueNonEmpty(
-      subscriptions.map((subscription) =>
-        toStripeCustomerId(subscription.customer),
-      ),
-    );
-    const customerPairs = await Promise.all(
-      customerIds.map(async (customerId) => [
-        customerId,
-        await retrieveStripeCustomer(customerId),
-      ]),
-    );
-    const customerById = new Map(customerPairs);
+    const counts = {
+      current: liveIds.length,
+      attention: attention.size,
+      canceled: entries.length - liveIds.length,
+      unlinked: entries.filter(({ restaurantId, subscription }) => terminalSubscription(subscription) && !byId.has(restaurantId)).length,
+    };
+    const normalizedSearch = searchValue(typeof search === "string" ? search.slice(0, 160) : "");
+    const name = (entry) => byId.get(entry.restaurantId)?.name || entry.subscription.metadata?.restaurantName ||
+      entry.subscription.latest_invoice?.customer_name || "";
+    const owner = (entry) => buildPersonName(byId.get(entry.restaurantId)?.owner_id) ||
+      entry.subscription.metadata?.payerOwnerName || entry.subscription.latest_invoice?.customer_name || "";
+    const matches = (entry, invoice) => !normalizedSearch ||
+      [name(entry), owner(entry), invoice?.number].some((value) => searchValue(value).includes(normalizedSearch));
+    const alphabetical = (left, right) => name(left).localeCompare(name(right), "fr", { sensitivity: "base" }) ||
+      left.subscription.id.localeCompare(right.subscription.id);
+    const maxLimit = Math.min(100, toInteger(limit, 20));
 
-    const formattedSubscriptions = await Promise.all(
-      subscriptions.map(async (subscription) => {
-        const summary = await buildSubscriptionSummary(subscription);
-        const nextChargeAt = await resolveDisplayedNextChargeAt(subscription);
-        const restaurantId = normalizeString(
-          subscription?.metadata?.restaurantId,
-        );
-        const restaurant = restaurantById.get(restaurantId) || null;
-        const customerId = toStripeCustomerId(subscription.customer);
-        const customer = customerById.get(customerId) || null;
-        const migratedFromSubscription =
-          migratedFromSubscriptionById.get(
-            normalizeString(subscription?.metadata?.migratedFromSubscriptionId),
-          ) || null;
-        const displayInvoice =
-          [
-            subscription?.latest_invoice,
-            migratedFromSubscription?.latest_invoice,
-          ]
-            .filter(Boolean)
-            .find((invoice) =>
-              invoiceBelongsToCurrentPayerHistory({
-                subscription,
-                invoice,
-              }),
-            ) || null;
-        const billingMode =
-          restaurant &&
-          customerIsDedicatedToRestaurant(customer, restaurant._id)
-            ? "restaurant_customer"
-            : "legacy_customer";
-        const ownerName =
-          buildPersonName(restaurant?.owner_id) ||
-          normalizeString(displayInvoice?.customer_name) ||
-          normalizeString(customer?.name);
-        const customerEmail =
-          normalizeString(displayInvoice?.customer_email) ||
-          normalizeString(customer?.email) ||
-          normalizeString(restaurant?.owner_id?.email);
-        const displayInvoiceStatus = normalizeString(displayInvoice?.status);
-        const displayLastInvoiceAt = toTimestamp(displayInvoice?.created);
-        const subscriptionPayerOwnerId = normalizeString(
-          subscription?.metadata?.payerOwnerId,
-        );
-        const pendingPayerOwnerId = normalizeString(
-          subscription?.metadata?.pendingPayerOwnerId,
-        );
-        const restaurantOwnerId = restaurant?.owner_id?._id?.toString?.() || "";
-        const payerChangeRequired =
-          billingMode === "restaurant_customer" &&
-          (normalizeString(subscription?.metadata?.payerChangeRequired) ===
-            "true" ||
-            (Boolean(restaurantOwnerId) &&
-              ((subscriptionPayerOwnerId &&
-                subscriptionPayerOwnerId !== restaurantOwnerId) ||
-                pendingPayerOwnerId === restaurantOwnerId)));
+    if (tab === "attention") {
+      const rows = [...attention.values()].filter((invoice) =>
+        matches(invoice.entry, invoice) && (!status || invoice.status === status));
+      rows.sort((a, b) => sort === "restaurant" ? alphabetical(a.entry, b.entry) || a.created - b.created :
+        a.created - b.created || a.id.localeCompare(b.id));
+      const { items, pagination } = paginateArray(rows, page, maxLimit);
+      return res.json({ subscriptions: [], invoices: items.map((invoice) => ({
+        id: invoice.id, number: invoice.number, status: invoice.status, created: invoice.created,
+        amount_remaining: invoice.amount_remaining, currency: invoice.currency,
+        sourceSubscriptionId: invoice.sourceSubscriptionId,
+        restaurantName: name(invoice.entry), displayOwnerName: owner(invoice.entry),
+      })), counts, pagination });
+    }
 
-        return {
-          ...subscription,
-          plan: summary.plan
-            ? serializeSubscriptionLineItem(summary.plan)
-            : null,
-          addons: summary.addons.map(serializeSubscriptionLineItem),
-          otherItems: summary.otherItems.map(serializeSubscriptionLineItem),
-          productName: summary.plan?.productName || "",
-          productAmount: summary.totalAmount,
-          productCurrency: summary.currency,
-          totalAmount: summary.totalAmount,
-          totalCurrency: summary.currency,
-          addonNames: summary.addons.map((item) => item.productName),
-          addonCount: summary.addons.length,
-          restaurantId: subscription.metadata.restaurantId,
-          restaurantName: subscription.metadata.restaurantName,
-          displayOwnerName: ownerName,
-          displayCustomerEmail: customerEmail,
-          displayInvoiceStatus,
-          displayLastInvoiceAt,
-          nextChargeAt,
-          currentPeriodEnd: toTimestamp(subscription?.current_period_end),
-          cancelAtPeriodEnd: subscription?.cancel_at_period_end === true,
-          cancelAt: toTimestamp(subscription?.cancel_at),
-          canceledAt: toTimestamp(subscription?.canceled_at),
-          billingMode,
-          payerChangeRequired,
-        };
-      }),
-    );
-
-    const { items, pagination } = paginateArray(
-      formattedSubscriptions,
-      requestedPage,
-      requestedLimit,
-    );
-
-    res.status(200).json({ subscriptions: items, pagination });
+    const rows = entries.filter((entry) => {
+      if (terminalSubscription(entry.subscription) !== (tab === "canceled") || !matches(entry)) return false;
+      if (status === "scheduled") return Boolean(entry.subscription.cancel_at || entry.subscription.cancel_at_period_end);
+      if (status === "attention") return attentionCounts.has(entry.subscription.id) || methodAlertsBySub.has(entry.subscription.id);
+      return !status || entry.subscription.status === status;
+    }).sort((a, b) => {
+      if (sort === "date" && tab !== "canceled") {
+        const next = ({ subscription }) => subscription.cancel_at || subscription.cancel_at_period_end ||
+          subscription.pause_collection || subscription.collection_method !== "charge_automatically"
+          ? Infinity : getSubscriptionPeriodEnd(subscription) || Infinity;
+        return next(a) - next(b) || alphabetical(a, b);
+      }
+      return tab === "canceled" && sort !== "restaurant"
+        ? (b.subscription.ended_at || b.subscription.created) - (a.subscription.ended_at || a.subscription.created) || alphabetical(a, b)
+        : alphabetical(a, b);
+    });
+    const { items, pagination } = paginateArray(rows, page, maxLimit);
+    const productCache = new Map();
+    const subscriptions = await Promise.all(items.map(async ({ subscription, restaurantId }) => {
+      const invoice = subscription.latest_invoice;
+      const row = await subscriptionRow(subscription, restaurantId, byId.get(restaurantId),
+        invoice?.id ? invoicePaymentState(invoice, outstanding.payments.get(invoice.id), subscription) : null, productCache);
+      return { ...row, invoiceAttentionCount: attentionCounts.get(subscription.id) || 0,
+        paymentMethodAlert: !terminalSubscription(subscription) && methodAlertsBySub.has(subscription.id) };
+    }));
+    res.json({ subscriptions, invoices: [], counts, pagination });
   } catch (error) {
-    console.error("Erreur lors de la récupération des abonnements:", error);
-    res
-      .status(500)
-      .json({ message: "Erreur lors de la récupération des abonnements" });
+    console.error("[billing] Liste des abonnements indisponible", error.code || error.name);
+    res.status(500).json({ message: "Impossible de charger les abonnements." });
   }
 });
 
@@ -1630,9 +1615,11 @@ router.post("/admin/subscriptions/:subscriptionId/cancel", async (req, res) => {
 
       const params = {
         cancel_at_period_end: false,
+        metadata: { gustoScheduledCancellation: "" },
         expand: ["items.data.price", "latest_invoice"],
       };
       updatedSubscription = hasCallSense ? await guardedUpdate((idempotencyKey) => stripe.subscriptions.update(subscription.id, params, { idempotencyKey })) : await stripe.subscriptions.update(subscription.id, params);
+      invalidateBillingReads();
 
       return res.status(200).json({
         message: "L'arrêt programmé de l'abonnement a été annulé.",
@@ -1649,9 +1636,11 @@ router.post("/admin/subscriptions/:subscriptionId/cancel", async (req, res) => {
     if (mode === "period_end") {
       const params = {
         cancel_at_period_end: true,
+        metadata: { gustoScheduledCancellation: "true" },
         expand: ["items.data.price", "latest_invoice"],
       };
       updatedSubscription = hasCallSense ? await guardedUpdate((idempotencyKey) => stripe.subscriptions.update(subscription.id, params, { idempotencyKey })) : await stripe.subscriptions.update(subscription.id, params);
+      invalidateBillingReads();
 
       return res.status(200).json({
         message:
@@ -1677,7 +1666,10 @@ router.post("/admin/subscriptions/:subscriptionId/cancel", async (req, res) => {
     updatedSubscription = hasCallSense ? await guardedUpdate(async (idempotencyKey) => {
       await assertCallSenseRemovalSafe(subscription);
       return stripe.subscriptions.cancel(subscription.id, cancelParams, { idempotencyKey });
-    }, "cancel") : await stripe.subscriptions.cancel(subscription.id, cancelParams);
+    }, "cancel") : await stripe.subscriptions.cancel(subscription.id, cancelParams, {
+      idempotencyKey: `gusto-cancel-${subscription.id}`,
+    });
+    invalidateBillingReads();
 
     return res.status(200).json({
       message: "L'abonnement a été arrêté immédiatement.",
@@ -1812,6 +1804,7 @@ router.post("/admin/update-subscription-payer-sepa", requireSuperAdmin, async (r
       },
     );
 
+    invalidateBillingReads();
     res.status(200).json({
       message:
         "Le moyen de paiement de l'abonnement a été mis à jour pour le nouveau propriétaire.",
@@ -2028,6 +2021,7 @@ router.post("/admin/update-subscription-configuration", async (req, res) => {
       }
     }
 
+    invalidateBillingReads();
     res.status(200).json({
       message:
         "La configuration de l'abonnement a été mise à jour pour la prochaine échéance.",
@@ -2068,17 +2062,96 @@ router.get("/admin/subscription-invoices/:subscriptionId", async (req, res) => {
   const { subscriptionId } = req.params;
 
   try {
-    const invoices = await listSubscriptionInvoicesHistory({
-      subscriptionId,
-      limitPerSubscription: 100,
-    });
-
-    res.status(200).json({ invoices });
+    const { subscription, restaurantId, restaurant } = await resolveSubscription(subscriptionId);
+    const [invoices, method, restaurants] = await Promise.all([
+      restaurant ? listRestaurantInvoices({ restaurantId }) : stripe.invoices.list({ subscription: subscriptionId, limit: 100 })
+        .autoPagingToArray({ limit: 1000 }).then((items) => items.filter((item) =>
+          invoiceMatchesSubscription(item, subscription, restaurantId)).map((item) => invoicePaymentState(item, [], subscription))),
+      currentPaymentMethodId(subscription).then((id) => describePaymentMethod(id, stripeId(subscription.customer)))
+        .catch((error) => {
+          console.warn("[billing] Moyen de paiement indisponible", error.code || error.name);
+          return null;
+        }),
+      restaurant ? billingRestaurants([restaurantId]) : [],
+    ]);
+    const latest = subscription.latest_invoice;
+    const display = invoices.find((invoice) => invoice.id === latest?.id) ||
+      (latest?.id ? invoicePaymentState(latest, [], subscription) : null);
+    const row = await subscriptionRow(subscription, restaurantId, restaurants[0], display);
+    row.invoiceAttentionCount = invoices.filter((invoice) => invoice.needsAttention).length;
+    if (method) delete method.mandateId;
+    const visibleInvoices = req.user.role === "super-admin" ? invoices : invoices.map(({ hosted_invoice_url, ...invoice }) => invoice);
+    res.status(200).json({ subscription: row, invoices: visibleInvoices, paymentMethod: method });
   } catch (error) {
-    console.error("Erreur lors de la récupération des factures :", error);
-    res
-      .status(500)
-      .json({ message: "Erreur lors de la récupération des factures" });
+    return sendBillingError(res, error);
+  }
+});
+
+function sendBillingError(res, error) {
+  console.error("[billing]", error.code || error.name);
+  const status = Number(error.statusCode);
+  return res.status([400, 402, 404, 409, 503].includes(status) ? status : 500).json({
+    message: !error.type && [400, 404, 409, 503].includes(status) ? error.message : "L’opération de facturation a échoué. Vérifiez son état avant de réessayer.",
+  });
+}
+
+router.get("/admin/subscriptions/:subscriptionId/payment-methods", requireSuperAdmin, async (req, res) => {
+  try {
+    res.json(await getSubscriptionPaymentOptions(req.params.subscriptionId));
+  } catch (error) {
+    return sendBillingError(res, error);
+  }
+});
+
+router.put("/admin/subscriptions/:subscriptionId/payment-method", requireSuperAdmin, async (req, res) => {
+  try {
+    await selectSubscriptionPaymentMethod(req.params.subscriptionId, {
+      currentId: req.body?.currentId, paymentMethodId: req.body?.paymentMethodId, actorId: req.user.id,
+    });
+    res.sendStatus(204);
+  } catch (error) {
+    return sendBillingError(res, error);
+  }
+});
+
+router.post("/admin/subscriptions/:subscriptionId/sepa-setup", requireSuperAdmin, async (req, res) => {
+  try {
+    res.status(201).json(await createInlineSepaSetup(req.params.subscriptionId, req.user.id));
+  } catch (error) {
+    return sendBillingError(res, error);
+  }
+});
+
+router.post("/admin/subscriptions/:subscriptionId/sepa-setup/confirm", requireSuperAdmin, async (req, res) => {
+  try {
+    if (!await applySepaUpdate(req.body?.setupIntentId, req.params.subscriptionId)) {
+      return res.status(409).json({ message: "Ce mandat SEPA n’est pas actif pour cet abonnement, ou la demande a été remplacée." });
+    }
+    res.sendStatus(204);
+  } catch (error) {
+    return sendBillingError(res, error);
+  }
+});
+
+router.get("/admin/restaurants/:restaurantId/billing-invoices/:invoiceId/payment-options", requireSuperAdmin, async (req, res) => {
+  try {
+    res.json(await getInvoicePaymentOptions(req.params.restaurantId, req.params.invoiceId));
+  } catch (error) {
+    return sendBillingError(res, error);
+  }
+});
+
+router.post("/admin/restaurants/:restaurantId/billing-invoices/:invoiceId/pay", requireSuperAdmin, async (req, res) => {
+  try {
+    res.json(await retryInvoice({
+      ...req.params,
+      paymentMethodId: req.body?.paymentMethodId,
+      amountRemaining: req.body?.amountRemaining,
+      attemptToken: req.body?.attemptToken,
+      actorId: req.user.id,
+    }));
+  } catch (error) {
+    return sendBillingError(res, error);
   }
 });
 
