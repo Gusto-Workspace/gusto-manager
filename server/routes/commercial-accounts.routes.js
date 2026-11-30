@@ -13,6 +13,7 @@ const { authenticateCommercial, signCommercialToken, commercialKey } = require("
 const limitLogin = require("../middleware/limit-login");
 const { sendAccountEmail, isValidNewPassword } = require("../services/shared/account-email.service");
 const { rotatePasswordSession, getSessionVersion } = require("../services/shared/account-session.service");
+const { buildCommercialAccessEmail } = require("../services/commercial/access-email.service");
 const { countedQuotes, validAcquisitions } = require("../services/commercial/sales.service");
 
 const router = express.Router();
@@ -150,22 +151,21 @@ async function issueAccess(account, purpose, actor, revoke = false) {
   }
   const link = new URL("/dashboard/seller/login/activation", app);
   link.hash = token;
+  const { validityHours, ...message } = buildCommercialAccessEmail({
+    purpose, firstName: account.firstName, actionUrl: link.href,
+  });
   const result = await CommercialAccount.updateOne({
     _id: account._id, status: account.status, email: account.email, updatedAt: account.updatedAt,
   }, {
     $set: { accessChallenge: {
       hash: accessHash(token), purpose,
-      expiresAt: new Date(Date.now() + (purpose === "INVITATION" ? 24 : 1) * 3600000),
+      expiresAt: new Date(Date.now() + validityHours * 3600000),
     } },
     ...(revoke && { $inc: { sessionVersion: 1 } }),
     $push: record(purpose === "INVITATION" ? "INVITATION_ISSUED" : "RESET_ISSUED", actor),
   });
   if (!result.modifiedCount) throw reject(409, "Le compte a changé. Actualisez la page.");
-  await sendAccountEmail({
-    email: account.email,
-    subject: purpose === "INVITATION" ? "Votre invitation Gusto Manager" : "Récupération de votre accès Gusto Manager",
-    htmlContent: `<p><a href="${link.href.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">Choisir mon mot de passe Gusto Manager</a></p>`,
-  });
+  await sendAccountEmail({ email: account.email, ...message });
 }
 
 router.get(adminPath, handle(async (req, res) => {

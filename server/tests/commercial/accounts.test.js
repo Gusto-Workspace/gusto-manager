@@ -49,6 +49,22 @@ async function login(path, identity, password = fixturePassword) {
   return request(path, { method: "POST", body: { email: identity.email, password } });
 }
 
+function accessEmailToken(message) {
+  const links = [...message.htmlContent.matchAll(/href="([^"\n]+#([a-f0-9]{64}))"/g)];
+  assert.equal(links.length, 2);
+  const [, actionUrl, token] = links[0];
+  assert.ok(links[1][1] === actionUrl, "Le bouton et le lien de secours doivent mener à la même adresse.");
+  assert.ok(message.textContent.split("\n").includes(actionUrl), "La version texte doit inclure le lien.");
+  assert.equal(new URL(actionUrl).pathname, "/dashboard/seller/login/activation");
+  return token;
+}
+
+async function assertAccessValidity(account, hours, issuedAfter) {
+  const { accessChallenge } = await CommercialAccount.findById(account._id).select("+accessChallenge").lean();
+  const issuedAt = accessChallenge.expiresAt.getTime() - hours * 3600000;
+  assert.ok(issuedAt >= issuedAfter && issuedAt <= Date.now());
+}
+
 before(async () => {
   await mongoose.connect(mongoUri, {
     dbName: `gusto_commercial_roles_${new mongoose.Types.ObjectId()}`,
@@ -158,14 +174,20 @@ test("deux invitations indépendantes et usage unique du lien d’activation", a
     const account = created.body.account;
     assert.equal(account.commissionCents, 40000);
     const path = `/admin/commerciaux/${account._id}/invite`;
+    const issuedAfter = Date.now();
     assert.equal((await request(path, { token: adminToken, method: "POST" })).status, 204);
-    let token = messages.at(-1).htmlContent.match(/#([a-f0-9]{64})/)[1];
+    const message = messages.at(-1);
+    assert.equal(message.subject, "Bienvenue chez Gusto Manager — Activez votre compte");
+    assert.ok(message.htmlContent.includes(`Bonjour ${name},`));
+    assert.ok(message.htmlContent.includes("24 heures"));
+    await assertAccessValidity(account, 24, issuedAfter);
+    let token = accessEmailToken(message);
     if (name === "Benoît") {
       await CommercialAccount.updateOne({ _id: account._id }, { $set: { "accessChallenge.expiresAt": new Date(0) } });
       assert.equal((await request("/commercial/auth/activate", { method: "POST", body: { token, password: fixturePassword } })).status, 400);
       resetLoginLimiterForTests();
       assert.equal((await request(path, { token: adminToken, method: "POST" })).status, 204);
-      token = messages.at(-1).htmlContent.match(/#([a-f0-9]{64})/)[1];
+      token = accessEmailToken(messages.at(-1));
       sellerB = account;
     } else {
       sellerA = account;
@@ -272,6 +294,7 @@ test("le reset admin révoque la session et le code n’est utilisable qu’une 
   assert.deepEqual(known.body, other.body);
   assert.equal(messages.length, beforeMessages + 1);
   const code = messages.at(-1).htmlContent.match(/>(\d{6})</)[1];
+  assert.equal(messages.at(-1).textContent, undefined);
   const reset = { method: "PUT", body: { email: admin.email, code, newPassword: "nouveau-secret-de-recette" } };
   assert.equal((await request("/admin/reset-password", reset)).status, 200);
   assert.equal((await request("/admin/owners", { token: adminToken })).status, 403);
@@ -299,4 +322,38 @@ test("le support historique journalise la connexion, les refus et les actions se
   assert.equal((await request(`/restaurants/${restaurant._id}/opening_hours`, { token, method: "PUT", body: { openingHours: [] } })).status, 200);
   for (const event of logs) assert.equal(event.superAdminSessionId, claims.superAdminSessionId);
   assert.deepEqual(logs.map(({ method, status }) => [method, status]), [["POST", 200], ["GET", 404], ["PUT", 200]]);
+});
+
+test("la récupération commerciale envoie le modèle personnalisé et conserve les garanties du lien", async () => {
+  const firstName = "Éloïse <L’Atelier & Cof.>";
+  await CommercialAccount.updateOne({ _id: sellerB._id }, { $set: { firstName } });
+  resetLoginLimiterForTests();
+  const adminReset = await request(`/admin/commerciaux/${sellerB._id}/reset-access`, { token: superToken, method: "POST" });
+  assert.equal(adminReset.status, 204);
+  const expiredToken = accessEmailToken(messages.at(-1));
+  await CommercialAccount.updateOne({ _id: sellerB._id }, { $set: { "accessChallenge.expiresAt": new Date(0) } });
+  const newPassword = "nouveau-mot-de-passe-recette";
+  const activate = (token) => request("/commercial/auth/activate", { method: "POST", body: { token, password: newPassword } });
+  assert.equal((await activate(expiredToken)).status, 400);
+  assert.equal((await login("/commercial/auth/login", sellerB)).status, 200);
+
+  const recover = (email) => request("/commercial/auth/recover", { method: "POST", body: { email } });
+  resetLoginLimiterForTests();
+  const beforeMessages = messages.length;
+  const issuedAfter = Date.now();
+  const response = await recover(sellerB.email);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await recover(email("commercial-absent"))).body, response.body);
+  assert.equal(messages.length, beforeMessages + 1);
+  const message = messages.at(-1);
+  assert.equal(message.subject, "Réinitialisation de votre mot de passe — Gusto Manager");
+  assert.ok(message.htmlContent.includes("Bonjour Éloïse &lt;L’Atelier &amp; Cof.&gt;,"));
+  assert.ok(message.textContent.includes(`Bonjour ${firstName},`));
+  assert.ok(message.htmlContent.includes("une heure"));
+  await assertAccessValidity(sellerB, 1, issuedAfter);
+  const token = accessEmailToken(message);
+  assert.equal((await activate(token)).status, 204);
+  assert.equal((await activate(token)).status, 400);
+  assert.equal((await login("/commercial/auth/login", sellerB)).status, 401);
+  assert.equal((await login("/commercial/auth/login", sellerB, newPassword)).status, 200);
 });
