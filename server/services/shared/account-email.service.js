@@ -5,12 +5,13 @@ function transactionalEmails() {
   return new Brevo.TransactionalEmailsApi();
 }
 
-function sendAccountEmail({ email, subject, htmlContent, headers, tags }) {
+function sendAccountEmail({ email, subject, htmlContent, textContent, headers, tags }) {
   return transactionalEmails().sendTransacEmail({
     sender: { email: "no-reply@gusto-manager.com", name: "Gusto Manager" },
     to: [{ email }],
     subject,
     htmlContent,
+    ...(textContent && { textContent }),
     ...(headers && { headers }),
     ...(tags && { tags }),
   });

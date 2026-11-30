@@ -85,7 +85,8 @@ brevo.TransactionalEmailsApi = class FixtureTransactionalEmailsApi {
   async sendTransacEmail(message) {
     if (emailFixture.beforeSend) await emailFixture.beforeSend(message);
     if (emailFixture.fail) throw new Error("Fixture delivery acknowledgement missing");
-    const fixture = { to: message.to, subject: message.subject, htmlContent: message.htmlContent };
+    const { to, subject, htmlContent, textContent } = message;
+    const fixture = { to, subject, htmlContent, textContent };
     messages.push(fixture);
     if (filesDir) appendFileSync(join(filesDir, "..", "outbox.ndjson"), JSON.stringify(fixture) + "\n", { mode: 0o600 });
     return { messageId: randomUUID() };
