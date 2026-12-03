@@ -92,10 +92,10 @@ function audit(actor, action, note = "") {
 
 function serialize(item, isAdmin, invoice) {
   const { _id, restaurantName, contractNumber, signedAt, commission, prospectId } = item;
-  const { amountCents, currency, status, paidAt } = commission;
+  const { amountCents, currency, status, paidAt, breakdown } = commission;
   return {
     _id, restaurantName, contractNumber, signedAt,
-    commission: isAdmin ? commission : { amountCents, currency, status, paidAt },
+    commission: isAdmin ? commission : { amountCents, currency, status, paidAt, breakdown },
     ...(invoice && { invoice: { id: invoice._id, number: invoice.docNumber, paidAt: invoice.setupInvoice.paidAt,
       ...(isAdmin && { owner: invoice.salesOwnerId }) } }),
     ...(isAdmin && {

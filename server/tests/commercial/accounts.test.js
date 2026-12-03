@@ -173,6 +173,10 @@ test("deux invitations indépendantes et usage unique du lien d’activation", a
     assert.equal(created.status, 201);
     const account = created.body.account;
     assert.equal(account.commissionCents, 40000);
+    assert.equal((await CommercialAccount.findById(account._id).lean()).commissionCents, undefined);
+    assert.equal((await request(`/admin/commerciaux/${account._id}`, { token: adminToken, method: "PATCH", body: {
+      commissionCents: 50000,
+    } })).status, 400);
     const path = `/admin/commerciaux/${account._id}/invite`;
     const issuedAfter = Date.now();
     assert.equal((await request(path, { token: adminToken, method: "POST" })).status, 204);

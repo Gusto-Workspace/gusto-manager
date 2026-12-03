@@ -27,6 +27,10 @@
     "waitingCustomerPayment": "Awaiting customer payment",
     "toReceive": "To receive",
     "toPay": "Awaiting payment",
-    "paid": "Paid"
+    "paid": "Paid",
+    "base": "Base commission",
+    "paidModules": "Eligible paid add-on modules",
+    "bonus": "Total bonus",
+    "total": "Total commission"
   }
 }

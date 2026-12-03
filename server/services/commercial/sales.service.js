@@ -6,7 +6,7 @@ const Document = require("../../models/document.model");
 const Establishment = require("../../models/commercial-establishment.model");
 const { CommercialProspect: Prospect, CommercialInteraction: Interaction, closedStages } = require("../../models/commercial-prospect.model");
 const { cancelProspectEvents } = require("./calendar.service");
-const { problem, assertPromotionEligibility, readAvailableOffer, commercialCopyVersion } = require("./offers.service");
+const { problem, assertPromotionEligibility, readAvailableOffer, commercialCopyVersion, moduleLabels } = require("./offers.service");
 const { currentRegistryRestaurants } = require("./establishments.service");
 
 const signedContract = { type: "CONTRACT", contractKind: "INITIAL", status: "SIGNED", "signature.signedAt": { $type: "date" } };
@@ -15,6 +15,7 @@ const issuedSetupInvoice = { type: "INVOICE", status: "SENT", "setupInvoice.acti
 const paidSetupInvoice = { ...issuedSetupInvoice, "setupInvoice.paidAt": { $type: "date" } };
 const countedQuotes = { type: "QUOTE", status: "SENT", contractKind: { $ne: "AMENDMENT" } };
 const validAcquisitions = { "commission.status": { $ne: "CANCELLED" } };
+const commissionBonusPerModuleCents = 5000;
 
 function activeSetupInvoice(establishmentId) {
   return { "setupInvoice.establishmentId": establishmentId, "setupInvoice.active": true };
@@ -22,6 +23,22 @@ function activeSetupInvoice(establishmentId) {
 
 function signedConditions(contract) {
   return contract?.contractSnapshot?.offerConditions ?? contract?.offerConditions;
+}
+
+function commissionAtSignature(contract) {
+  const baseCents = Account.commissionAmountCents;
+  const snapshot = contract.contractSnapshot;
+  const selections = snapshot?.offerConditions?.selections;
+  if (!Array.isArray(selections?.extraModules) || !Array.isArray(snapshot?.modules)) {
+    throw problem(409, "Le détail des modules du contrat initial ne peut pas être vérifié.");
+  }
+  const extraModules = new Set(selections.extraModules);
+  const paidCodes = snapshot.modules.filter(({ code, offered, priceMonthly }) =>
+    extraModules.has(code) && code !== selections.includedModule && Object.hasOwn(moduleLabels, code) &&
+    !offered && Number.isFinite(priceMonthly) && priceMonthly > 0).map(({ code }) => code);
+  const paidModuleCount = new Set(paidCodes).size;
+  const bonusCents = paidModuleCount * commissionBonusPerModuleCents;
+  return { amountCents: baseCents + bonusCents, breakdown: { baseCents, paidModuleCount, bonusCents } };
 }
 
 function invoiceMatchesContract(invoice, contract) {
@@ -123,7 +140,7 @@ async function recordCommercialSignature(contract, session) {
     restaurantName: contract.party.restaurantName,
     contractNumber: contract.docNumber,
     signedAt,
-    commission: { amountCents: Account.commissionAmountCents, ...(payable && { status: "TO_PAY", paymentInvoiceId: invoice._id }),
+    commission: { ...commissionAtSignature(contract), ...(payable && { status: "TO_PAY", paymentInvoiceId: invoice._id }),
       ...(reassigned && { reconciliationRequiredAt: signedAt, assignmentCandidates }) },
     activity: [{ actor: "SYSTEM", action: "SIGNED", at: signedAt },
       ...(reassigned ? [{ actor: "SYSTEM", action: "ASSIGNMENT_REVIEW", at: signedAt }] : [])],

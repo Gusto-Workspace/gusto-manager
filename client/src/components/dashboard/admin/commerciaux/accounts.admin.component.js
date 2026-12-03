@@ -80,9 +80,12 @@ export function AccountEditor({ selected, invitationReady, onSaved, onClose }) {
         </fieldset>
         <fieldset className="grid min-w-0 gap-3 rounded-2xl border border-darkBlue/10 bg-[#faf9fd] p-3 midTablet:grid-cols-2 midTablet:p-4">
         <legend className="px-2 text-sm font-bold">Collaboration</legend>
-        <label className="grid gap-1 text-sm">Commission par restaurant acquis (€)
-          <span>400 € au total par nouvelle acquisition éligible, TVA éventuelle comprise</span>
-        </label>
+        <dl className="grid gap-1 text-sm midTablet:col-span-2">
+          <dt className="font-semibold">Commission de base</dt>
+          <dd>400 € par nouvelle acquisition éligible, TVA éventuelle comprise</dd>
+          <dt className="mt-2 font-semibold">Bonus à la signature initiale</dt>
+          <dd>50 € par module supplémentaire payant souscrit à la signature initiale</dd>
+        </dl>
         <label className="grid gap-1 text-sm midTablet:col-span-2">Notes internes
           <textarea name="internalNotes" maxLength={4000} defaultValue={account?.internalNotes} disabled={account?.status === "ARCHIVED"} className="input-commercial min-h-20" />
         </label>

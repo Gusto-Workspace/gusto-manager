@@ -567,6 +567,7 @@ export function SalesCommissions({ header, isAdmin = false, accounts = [], fixed
       {!data.commissions.length && <li><CommercialEmpty icon={BadgeEuro} title="Aucune commission pour cette sélection" /></li>}
       {data.commissions.map((row) => {
         const beneficiary = accounts.find((account) => account._id === row.beneficiaryId);
+        const { amountCents, breakdown } = row.commission;
         return <li key={row._id}>
           <details className="group">
             <summary className="grid min-w-0 cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto] items-center gap-2 p-4 hover:bg-[#f9f6ff] midTablet:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_9rem] [&::-webkit-details-marker]:hidden">
@@ -576,11 +577,17 @@ export function SalesCommissions({ header, isAdmin = false, accounts = [], fixed
                 <span className="mt-1 block text-xs text-darkBlue/70">{day(row.signedAt)}{beneficiary && ` · ${beneficiary.firstName} ${beneficiary.lastName}`}</span>
               </span>
               <span className="order-3 col-span-2 midTablet:order-none midTablet:col-span-1 midTablet:justify-self-center"><CommercialBadge tone={commissionTones[row.commission.status]} title={commissionDescriptions[row.commission.status]}>{stateLabels[row.commission.status]}</CommercialBadge></span>
-              <span className="flex items-center justify-self-end gap-1.5 font-bold tabular-nums midTablet:gap-3">{amount(row.commission.amountCents)}<ChevronDown size={17} className="shrink-0 text-violet transition group-open:rotate-180" aria-hidden="true" /></span>
+              <span className="flex items-center justify-self-end gap-1.5 font-bold tabular-nums midTablet:gap-3">{amount(amountCents)}<ChevronDown size={17} className="shrink-0 text-violet transition group-open:rotate-180" aria-hidden="true" /></span>
             </summary>
             <div className="border-t border-darkBlue/10 bg-[#fbfaff] p-4">
             <dl className="grid gap-2 text-sm [&_dt]:text-darkBlue/70 [&_dd]:font-semibold midTablet:grid-cols-2">
               <div><dt>Contrat</dt><dd>{row.contractNumber}</dd></div><div><dt>Date de signature</dt><dd>{day(row.signedAt)}</dd></div>
+              {breakdown && <>
+                <div><dt>{t("commissions.base")}</dt><dd>{amount(breakdown.baseCents)}</dd></div>
+                <div><dt>{t("commissions.paidModules")}</dt><dd>{breakdown.paidModuleCount}</dd></div>
+                <div><dt>{t("commissions.bonus")}</dt><dd>{amount(breakdown.bonusCents)}</dd></div>
+                <div><dt>{t("commissions.total")}</dt><dd>{amount(amountCents)}</dd></div>
+              </>}
               {row.invoice && <div><dt>Facture de mise en service</dt><dd>
                 <Link href={isAdmin ? adminInvoiceHref(row.invoice) : `${sellerPath}/invoices?document=${row.invoice.id}`} className="text-blue hover:underline">{row.invoice.number}</Link>
                 {row.invoice.paidAt && ` · payée le ${day(row.invoice.paidAt)}`}

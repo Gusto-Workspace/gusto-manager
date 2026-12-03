@@ -27,6 +27,10 @@
     "waitingCustomerPayment": "En attente du règlement client",
     "toReceive": "À recevoir",
     "toPay": "À payer",
-    "paid": "Réglée"
+    "paid": "Réglée",
+    "base": "Commission de base",
+    "paidModules": "Modules supplémentaires commissionnables",
+    "bonus": "Bonus total",
+    "total": "Commission totale"
   }
 }

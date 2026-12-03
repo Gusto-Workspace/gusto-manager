@@ -15,7 +15,7 @@ const Establishment = require("../../models/commercial-establishment.model");
 const { keysForEstablishment, syncRestaurantEstablishment } = require("../../services/commercial/establishments.service");
 const Restaurant = require("../../models/restaurant.model");
 const Owner = require("../../models/owner.model");
-const { CommercialProspect: Prospect } = require("../../models/commercial-prospect.model");
+const { CommercialProspect: Prospect, CommercialInteraction: Interaction } = require("../../models/commercial-prospect.model");
 const { signAdminToken } = require("../../middleware/authenticate-admin");
 const { signCommercialToken } = require("../../middleware/authenticate-commercial");
 const { isOfferAvailable } = require("../../services/commercial/offers.service");
@@ -62,8 +62,12 @@ test("une fiche administrative ne peut pas ouvrir un document hors du titulaire 
 });
 
 before(async () => {
-  await mongoose.connect(mongoUri, { dbName: `gusto_commercial_docs_${new mongoose.Types.ObjectId()}`, serverSelectionTimeoutMS: 5000 });
-  await Promise.all([Offer.init(), Document.init(), Prospect.init(), Acquisition.init(), Establishment.init()]);
+  // The fixtures move the signature clock independently of the MongoDB heartbeat.
+  await mongoose.connect(mongoUri, {
+    dbName: `gusto_commercial_docs_${new mongoose.Types.ObjectId()}`, serverSelectionTimeoutMS: 5000, bufferCommands: false,
+  });
+  await Promise.all([Offer.init(), Document.init(), Prospect.init(), Acquisition.init(), Establishment.init(),
+    Interaction.init(), Restaurant.init()]);
   admin = await Admin.create({ email: "admin@fixture.invalid", role: "admin" });
   [a, b] = await Account.create([
     { email: "a@fixture.invalid", firstName: "Alice", lastName: "Recette", status: "ACTIVE" },
@@ -471,14 +475,15 @@ test("la décision de livraison reste acquise après un accusé tardif du premie
   }
 });
 
-test("la facture utilise le contrat de l’acquisition si les signatures se terminent dans l’ordre inverse", async () => {
+test("la facture et le bonus utilisent le contrat de l’acquisition si les signatures se terminent dans l’ordre inverse", async () => {
   const other = await Prospect.create({ restaurantName: "Les signatures croisées", email: "croise@fixture.invalid",
     address: "39 rue de Recette", postalCode: "75013", city: "Paris", salesOwnerId: a._id, createdBy: String(a._id) });
   await Establishment.create({ kind: "ESTABLISHMENT", prospectId: other._id, ...keysForEstablishment(other) });
   const generated = [];
   for (let index = 0; index < 2; index += 1) {
     const { body: { document } } = await request(docsPath, tokens.a, "POST", {
-      type: "CONTRACT", prospectId: String(other._id), offerId: standard._id, choices: { includedModule: "reservations" },
+      type: "CONTRACT", prospectId: String(other._id), offerId: standard._id,
+      choices: { includedModule: "reservations", extraModules: index === 0 ? ["employees", "take_away"] : ["employees"] },
     });
     assert.equal((await request(`${docsPath}/${document._id}/send-for-signature`, tokens.a, "POST")).status, 200);
     generated.push({ id: document._id, link: messages.at(-1).htmlContent.match(/\/signature\/([a-f0-9]{64})/)[1] });
@@ -507,6 +512,9 @@ test("la facture utilise le contrat de l’acquisition si les signatures se term
   assert.ok(early.signature.signedAt < reference.signature.signedAt);
   const sale = await Acquisition.findOne({ prospectId: other._id }).lean();
   assert.equal(String(sale.contractId), generated[1].id);
+  assert.equal(sale.commission.amountCents, 45000);
+  assert.deepEqual(sale.commission.breakdown, { baseCents: 40000, paidModuleCount: 1, bonusCents: 5000 });
+  assert.equal(await Acquisition.countDocuments({ prospectId: other._id }), 1);
   assert.equal((await request(docsPath, tokens.a, "POST", { type: "INVOICE", sourceContractId: generated[0].id })).status, 409);
   const { body: { document: invoice } } = await request(docsPath, tokens.a, "POST", { type: "INVOICE", prospectId: String(other._id) });
   assert.equal(invoice.sourceContractId, generated[1].id);
@@ -666,16 +674,19 @@ test("sans devis, la facture exige un contrat signé et un règlement corrigé c
   assert.equal(stripeCalls.length, 0);
 });
 
-test("la conversion et le rapprochement concurrents préservent une seule facture et une seule commission", async () => {
+test("l’encaissement concurrent, l’arbitrage et les corrections préservent une seule commission avec bonus", async () => {
   const restaurant = await Prospect.create({
     restaurantName: "Encaissement simultané fictif", address: "18 rue des Transactions", postalCode: "75001",
     city: "Paris", email: "encaissement@fixture.invalid",
-    salesOwnerId: a._id, createdBy: String(a._id),
+    salesOwnerId: b._id, createdBy: String(b._id),
   });
   await Establishment.create({ kind: "ESTABLISHMENT", prospectId: restaurant._id, ...keysForEstablishment(restaurant) });
+  assert.equal((await request(`/admin/commerciaux/crm/prospects/${restaurant._id}/reassign`, tokens.admin, "POST", {
+    salesOwnerId: String(a._id), reason: "Réattribution fictive avant signature",
+  })).status, 204);
   const draft = { prospectId: restaurant._id, offerId: standard._id };
   const { body: { document: quote } } = await request(docsPath, tokens.a, "POST", {
-    ...draft, type: "QUOTE", choices: { includedModule: "reservations" },
+    ...draft, type: "QUOTE", choices: { includedModule: "reservations", extraModules: ["employees"] },
   });
   assert.equal((await request(docsPath, tokens.a, "POST", { type: "INVOICE", sourceQuoteId: quote._id })).status, 409);
   const { body: { document: agreement } } = await request(docsPath, tokens.a, "POST", { sourceQuoteId: quote._id, type: "CONTRACT" });
@@ -700,6 +711,113 @@ test("la conversion et le rapprochement concurrents préservent une seule factur
   assert.deepEqual(payments.map(({ status }) => status), [200, 200]);
   const sales = await Acquisition.find({ prospectId: restaurant._id });
   assert.equal(sales.length, 1);
-  assert.equal(sales[0].commission.status, "TO_PAY");
-  assert.equal(String(sales[0].commission.paymentInvoiceId), invoice._id);
+  const [sale] = sales;
+  const breakdown = { baseCents: 40000, paidModuleCount: 1, bonusCents: 5000 };
+  assert.equal(sale.commission.status, "TO_PAY");
+  assert.equal(sale.commission.amountCents, 45000);
+  assert.equal(String(sale.commission.paymentInvoiceId), invoice._id);
+  assert.equal(invoice.offerConditions.setupCents, 25000);
+  const saleId = String(sale._id);
+  const path = `/admin/commerciaux/pilotage/commissions/${saleId}/status`;
+  const sellerSale = async (token, query = "") => (await request(`/commercial/commissions${query}`, token))
+    .body.commissions.find(({ _id }) => _id === saleId);
+  assert.deepEqual((await sellerSale(tokens.a, `?salesOwnerId=${b._id}`)).commission.breakdown, breakdown);
+  assert.equal(await sellerSale(tokens.b), undefined);
+  assert.equal((await request(path, tokens.admin, "POST", { action: "pay", paidOn: payment.paidOn })).status, 409);
+  const reconcile = { action: "reconcile", note: "Arbitrage fictif", beneficiaryId: String(b._id), amountCents: 1 };
+  assert.equal((await request(path, tokens.b, "POST", reconcile)).status, 403);
+  assert.equal((await request(path, tokens.admin, "POST", { ...reconcile, beneficiaryId: String(new mongoose.Types.ObjectId()) })).status, 400);
+  const reconciled = await request(path, tokens.admin, "POST", reconcile);
+  assert.equal(reconciled.status, 200);
+  assert.equal(reconciled.body.acquisition.beneficiaryId, String(b._id));
+  assert.equal(reconciled.body.acquisition.commission.amountCents, 45000);
+  assert.deepEqual(reconciled.body.acquisition.commission.breakdown, breakdown);
+  assert.equal(await sellerSale(tokens.a), undefined);
+  assert.deepEqual((await sellerSale(tokens.b)).commission.breakdown, breakdown);
+
+  const paid = await request(path, tokens.admin, "POST", { action: "pay", paidOn: payment.paidOn, reference: "Virement fictif" });
+  assert.equal(paid.status, 200);
+  const reversed = await request(`/admin/commerciaux/documents/${invoice._id}/settlement`, tokens.admin, "POST", {
+    action: "reverse", requestId: payment.requestId, reason: "Correction fictive",
+  });
+  assert.equal(reversed.status, 200);
+  const cancelled = await request(path, tokens.admin, "POST", { action: "cancel", note: "Annulation fictive" });
+  assert.equal(cancelled.status, 200);
+  const historical = cancelled.body.acquisition.commission;
+  assert.equal(historical.status, "CANCELLED");
+  assert.equal(historical.paymentReference, "Virement fictif");
+  assert.ok(historical.paidAt);
+  assert.equal(historical.amountCents, 45000);
+  assert.deepEqual(historical.breakdown, breakdown);
+  assert.equal((await sellerSale(tokens.b)).commission.paymentReference, undefined);
+});
+
+test("la grille de bonus s’applique automatiquement aux seules lignes payantes du contrat initial", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-27T10:01:00Z") });
+  await Offer.updateOne({ _id: promo._id }, { $set: { endsAt: new Date("2027-01-01T00:00:00+01:00") } });
+  const signature = await sharp({ create: { width: 80, height: 20, channels: 4, background: "#123456" } }).png().toBuffer();
+  const sign = (link) => request(`/public/contract-signatures/${link}/sign`, null, "POST", {
+    accepted: true, signerName: "Signataire fictif", placeOfSignature: "Paris",
+    signatureDataUrl: `data:image/png;base64,${signature.toString("base64")}`,
+    amountCents: 1, commission: { amountCents: 1, breakdown: { bonusCents: 999999 } },
+  });
+  const cases = [
+    ["Standard sans supplément", standard, [], 40000],
+    ["Standard avec 1 supplément", standard, ["gift_cards"], 45000],
+    ["Standard avec 2 suppléments", standard, ["employees", "take_away"], 50000],
+    ["Standard avec 3 suppléments", standard, ["gift_cards", "employees", "take_away"], 55000],
+    ["Fêtes sans supplément", promo, [], 40000],
+    ["Fêtes avec 1 supplément", promo, ["employees"], 45000],
+    ["Fêtes avec 2 suppléments", promo, ["employees", "take_away"], 50000],
+  ];
+  for (const [index, [label, offer, extraModules, expected]] of cases.entries()) {
+    await t.test(label, async () => {
+      const fixture = await Prospect.create({ restaurantName: `Restaurant fictif ${index}`, email: `bonus-${index}@fixture.invalid`,
+        address: `${index + 1} rue des Commissions`, city: "Paris", postalCode: "75004", salesOwnerId: a._id, createdBy: String(a._id) });
+      await Establishment.create({ kind: "ESTABLISHMENT", prospectId: fixture._id, ...keysForEstablishment(fixture) });
+      const draft = { type: "CONTRACT", prospectId: String(fixture._id), offerId: offer._id,
+        choices: { includedModule: "reservations", extraModules, sms: true, tabletQuantity: 2, terminalQuantity: 1 } };
+      assert.equal((await request(docsPath, tokens.a, "POST", { ...draft, commissionCents: 999999 })).status, 400);
+      const created = await request(docsPath, tokens.a, "POST", draft);
+      assert.equal(created.status, 201);
+      const { _id } = created.body.document;
+      assert.equal((await request(`${docsPath}/${_id}/send-for-signature`, tokens.a, "POST")).status, 200);
+      const link = messages.at(-1).htmlContent.match(/\/signature\/([a-f0-9]{64})/)[1];
+      if (index === 1) {
+        await Document.updateOne({ _id }, { $set: { "offerConditions.selections.extraModules": [], "offerConditions.monthlyCents": 1 } });
+      }
+      const signed = await sign(link);
+      assert.equal(signed.status, 200, signed.body?.message);
+      assert.equal((await sign(link)).status, 409);
+      const sales = await Acquisition.find({ prospectId: fixture._id }).lean();
+      assert.equal(sales.length, 1);
+      const [sale] = sales;
+      assert.equal(sale.commission.amountCents, expected);
+      assert.equal(sale.commission.status, "WAITING_CUSTOMER_PAYMENT");
+      assert.deepEqual(sale.commission.breakdown, {
+        baseCents: 40000, paidModuleCount: extraModules.length, bonusCents: expected - 40000,
+      });
+
+      if (index !== 0) return;
+      const amendment = await request(docsPath, tokens.a, "POST", {
+        ...draft, choices: { includedModule: "reservations", extraModules: ["employees"] },
+      });
+      assert.equal(amendment.status, 201);
+      const amendmentId = amendment.body.document._id;
+      await Document.updateOne({ _id: amendmentId }, { $set: {
+        contractKind: "AMENDMENT", parentDocumentId: _id, amendment: { baseContractNumber: created.body.document.docNumber },
+      } });
+      const prepared = await request(`/admin/documents/${amendmentId}/send-for-signature`, tokens.admin, "POST");
+      assert.equal(prepared.status, 200, prepared.body?.message);
+      assert.equal((await sign(prepared.body.signatureUrl.split("/").at(-1))).status, 200);
+      assert.equal(await Acquisition.countDocuments({ prospectId: fixture._id }), 1);
+      assert.deepEqual((await Acquisition.findById(sale._id).lean()).commission, sale.commission);
+    });
+  }
+  const completed = await Acquisition.findOne({ "commission.breakdown.paidModuleCount": 3 }).lean();
+  await Offer.updateOne({ _id: standard._id }, { $set: { extraModuleCents: 0 } });
+  const { body: { commissions } } = await request("/commercial/commissions", tokens.a);
+  assert.deepEqual(commissions.find(({ _id }) => _id === String(completed._id)).commission.breakdown, completed.commission.breakdown);
+  assert.equal((await Acquisition.findById(completed._id).lean()).commission.amountCents, 55000);
+  assert.equal(stripeCalls.length, 0);
 });

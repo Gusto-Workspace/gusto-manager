@@ -1,5 +1,10 @@
 const { Schema, model } = require("mongoose");
 const id = Schema.Types.ObjectId;
+const commissionBreakdown = new Schema({
+  baseCents: { type: Number, required: true, min: 0, validate: Number.isSafeInteger, immutable: true },
+  paidModuleCount: { type: Number, required: true, min: 0, validate: Number.isSafeInteger, immutable: true },
+  bonusCents: { type: Number, required: true, min: 0, validate: Number.isSafeInteger, immutable: true },
+}, { _id: false });
 const schema = new Schema({
   prospectId: { type: id, ref: "CommercialProspect", required: true, unique: true },
   contractId: { type: id, ref: "Document", required: true, unique: true },
@@ -19,7 +24,8 @@ const schema = new Schema({
   migrationAccess: { type: Map, of: String, select: false },
   revision: { type: Number, default: 0 },
   commission: {
-    amountCents: { type: Number, required: true, min: 0, validate: Number.isSafeInteger },
+    amountCents: { type: Number, required: true, min: 0, validate: Number.isSafeInteger, immutable: true },
+    breakdown: { type: commissionBreakdown, immutable: true },
     currency: { type: String, enum: ["EUR"], default: "EUR" },
     status: { type: String, enum: ["WAITING_CUSTOMER_PAYMENT", "TO_PAY", "PAID", "CONTESTED", "CANCELLED"], default: "WAITING_CUSTOMER_PAYMENT" },
     paymentInvoiceId: { type: id, ref: "Document" },
