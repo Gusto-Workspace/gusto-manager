@@ -56,7 +56,7 @@ function publicAccount(account) {
 
 function adminAccount(account) {
   return {
-    ...publicAccount(account), status: account.status, commissionCents: account.commissionCents,
+    ...publicAccount(account), status: account.status, commissionCents: CommercialAccount.commissionAmountCents,
     internalNotes: account.internalNotes, activity: account.activity, createdAt: account.createdAt,
   };
 }
@@ -103,7 +103,7 @@ function readProfile(body = {}, keys = Object.keys(textFields)) {
 function readAdminProfile(body = {}) {
   const profile = readProfile(body);
   if (Object.hasOwn(body, "commissionCents") && body.commissionCents !== CommercialAccount.commissionAmountCents) {
-    throw reject(400, "La commission des nouvelles acquisitions est fixée à 400 €.");
+    throw reject(400, "La commission de base est fixée à 400 €.");
   }
   if (Object.hasOwn(body, "startedAt")) {
     const value = body.startedAt;

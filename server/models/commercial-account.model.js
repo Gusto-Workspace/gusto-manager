@@ -11,7 +11,6 @@ const commercialAccountSchema = new mongoose.Schema({
   businessAddress: { type: String, trim: true, maxlength: 400, default: "" },
   startedAt: Date,
   status: { type: String, enum: ["INVITED", "ACTIVE", "DISABLED", "ARCHIVED"], default: "INVITED" },
-  commissionCents: { type: Number, default: commissionAmountCents, min: 0, max: 10000000, validate: Number.isSafeInteger },
   internalNotes: { type: String, maxlength: 4000, default: "", select: false },
   password: { type: String, select: false },
   sessionVersion: { type: Number, default: 0, select: false },

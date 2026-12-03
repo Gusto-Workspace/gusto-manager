@@ -18,6 +18,8 @@ const { signCommercialToken } = require("../../middleware/authenticate-commercia
 
 const admin = "/admin/commerciaux/pilotage";
 const today = DateTime.now().setZone("Europe/Paris").toISODate();
+const initialOffer = { setupCents: 25000, selections: { includedModule: "reservations", extraModules: [] } };
+const initialSnapshot = { offerConditions: initialOffer, modules: [{ code: "reservations", priceMonthly: 0, offered: true }] };
 let server;
 let base;
 let tokens;
@@ -55,7 +57,7 @@ before(async () => {
   contract = await Document.create({
     type: "CONTRACT", docNumber: "TEST-C-1", status: "SIGNED", salesOwnerId: alice._id, prospectId: prospect._id,
     signature: { signedAt: new Date() }, party: { restaurantName: "Le Verger", email: "contact@fixture.invalid" },
-    offerConditions: { setupCents: 25000 },
+    offerConditions: initialOffer, contractSnapshot: initialSnapshot,
   });
   await Document.create({
     type: "QUOTE", docNumber: "TEST-D-1", status: "SENT", salesOwnerId: alice._id, prospectId: prospect._id,
@@ -88,8 +90,7 @@ test("la signature fige la commission une seule fois, même lorsqu’elle est tr
   acquisition = await Acquisition.findOne();
   assert.equal(acquisition.commission.status, "WAITING_CUSTOMER_PAYMENT");
   assert.equal(acquisition.commission.amountCents, 40000);
-  await Account.updateOne({ _id: alice._id }, { commissionCents: 55000 });
-  assert.equal((await Acquisition.findById(acquisition._id)).commission.amountCents, 40000);
+  assert.deepEqual(acquisition.commission.breakdown.toObject(), { baseCents: 40000, paidModuleCount: 0, bonusCents: 0 });
   assert.deepEqual((await Prospect.findById(prospect._id)).milestones.acquiredAt, contract.signature.signedAt);
 });
 
@@ -161,7 +162,6 @@ test("justificatif privé, montant et bénéficiaire historiques après réattri
   assert.equal((await request(path, tokens.admin)).status, 200);
   assert.equal((await request(path, tokens.alice)).status, 403);
   assert.equal([...files.values()].at(-1).type, "authenticated");
-  await Account.updateOne({ _id: alice._id }, { $set: { commissionCents: 50000 } });
   await Prospect.updateOne({ _id: prospect._id }, { $set: { salesOwnerId: benoit._id } });
   const own = await request("/commercial/commissions", tokens.alice);
   assert.equal(own.body.total, 1);
@@ -258,11 +258,8 @@ test("un restaurant déjà client ne génère pas de commission et la fin de cr�
 
   const fresh = await Prospect.create({ restaurantName: "Création à confirmer", address: "2 rue de Test", postalCode: "75001", city: "Paris", notes: "Note temporaire fictive",
     salesOwnerId: alice._id, createdBy: String(alice._id) });
-  await Account.updateOne({ _id: alice._id }, { commissionCents: 55000 });
   await Establishment.create({ kind: "ESTABLISHMENT", prospectId: fresh._id });
-  const signed = { ...contract.toObject(), _id: new mongoose.Types.ObjectId(), prospectId: fresh._id,
-    offerConditions: { setupCents: 25000, selections: { includedModule: "reservations" } },
-  };
+  const signed = { ...contract.toObject(), _id: new mongoose.Types.ObjectId(), prospectId: fresh._id };
   await mongoose.connection.transaction((session) => recordCommercialSignature(signed, session));
   const sale = await Acquisition.findOne({ prospectId: fresh._id });
   assert.equal(sale.commission.amountCents, 40000);
@@ -429,7 +426,7 @@ test("les quatre cartes distinguent le portefeuille actuel et les événements d
     const signed = await Document.create({
       ...owner, type: "CONTRACT", status: "SIGNED", contractKind: "INITIAL", docNumber: `STATS-C-${index + 1}`,
       prospectId: signedProspect._id, party: { ...party, restaurantName: signedProspect.restaurantName },
-      signature: { signedAt: now.toJSDate() }, offerConditions: { setupCents: 25000 },
+      signature: { signedAt: now.toJSDate() }, offerConditions: initialOffer, contractSnapshot: initialSnapshot,
     });
     await mongoose.connection.transaction((session) => recordCommercialSignature(signed, session));
   }
@@ -463,15 +460,28 @@ test("les quatre cartes distinguent le portefeuille actuel et les événements d
   assert.deepEqual(adminView.body.activity, sellerView.body.activity);
 });
 
-test("la commission versée paraît au mois du versement même après contestation", async () => {
+test("une commission historique reste inchangée et paraît au mois de son versement après contestation", async () => {
   const seller = await Account.create({ firstName: "Mois", lastName: "Recette", email: "mois@fixture.invalid", status: "ACTIVE" });
   const beneficiary = signCommercialToken(seller);
-  await Acquisition.create({
-    prospectId: new mongoose.Types.ObjectId(), contractId: new mongoose.Types.ObjectId(),
-    establishmentId: new mongoose.Types.ObjectId(), beneficiaryId: seller._id,
-    restaurantName: "Établissement fictif", contractNumber: "D-MOIS", signedAt: new Date("2025-01-31T12:00:00Z"),
-    commission: { status: "CONTESTED", amountCents: 25000, paidAt: new Date("2025-02-01T12:00:00Z") },
+  const fixture = await Prospect.create({ restaurantName: "Établissement fictif", salesOwnerId: seller._id, createdBy: String(seller._id) });
+  const establishment = await Establishment.create({ kind: "ESTABLISHMENT", prospectId: fixture._id });
+  const signedAt = new Date("2025-01-31T12:00:00Z");
+  const signed = await Document.create({
+    type: "CONTRACT", status: "SIGNED", docNumber: "D-MOIS", salesOwnerId: seller._id, prospectId: fixture._id,
+    signature: { signedAt }, party: { restaurantName: fixture.restaurantName, email: "historique@fixture.invalid" },
+    offerConditions: initialOffer, contractSnapshot: {
+      offerConditions: { ...initialOffer, selections: { includedModule: "reservations", extraModules: ["employees"] } },
+      modules: [...initialSnapshot.modules, { code: "employees", priceMonthly: 45 }],
+    },
   });
+  const historical = await Acquisition.create({
+    prospectId: fixture._id, contractId: signed._id, establishmentId: establishment._id, beneficiaryId: seller._id,
+    restaurantName: fixture.restaurantName, contractNumber: signed.docNumber, signedAt,
+    commission: { status: "CONTESTED", amountCents: 25000, paidAt: new Date("2025-02-01T12:00:00Z"), paymentReference: "HIST-FICTIF" },
+  });
+  const before = await Acquisition.findById(historical._id).lean();
+  await mongoose.connection.transaction((session) => recordCommercialSignature(signed, session));
+  assert.deepEqual(await Acquisition.findById(historical._id).lean(), before);
   const signature = "from=2025-01-01&to=2025-01-31";
   const payment = "from=2025-02-01&to=2025-02-28";
   const first = await request(`/commercial/commissions?summary=true&${signature}`, beneficiary);
@@ -479,6 +489,7 @@ test("la commission versée paraît au mois du versement même après contestati
   const dashboard = await request(`/commercial/dashboard?${payment}`, beneficiary);
   assert.equal(first.body.total, 0);
   assert.equal(second.body.total, 1);
+  assert.equal(second.body.commissions[0].commission.breakdown, undefined);
   assert.deepEqual(second.body.summary.PAID, { amountCents: 25000, count: 1 });
   assert.deepEqual(dashboard.body.paid, second.body.summary.PAID);
 });
