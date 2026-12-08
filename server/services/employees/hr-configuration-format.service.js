@@ -4,6 +4,7 @@ const { isValidDateKey } = require("./time-clock.service");
 
 const FORMAT = "gusto.hr-configuration";
 const VERSION = 1;
+const guidedOriginPath = "Assistant de configuration RH Gusto";
 const definitions = {
   clockRules: ["enabled", "earlyIn", "lateIn", "earlyOut", "lateOut", "roundMinutes", "pause"],
   overtime: ["enabled", "source", "ordinary", "firstEnd", "secondEnd", "firstRate", "secondRate", "lastRate",
@@ -126,4 +127,4 @@ function confirmRule(input, { kind, values, reason, confirmed }, on) {
     { ...rule, status: "confirmed", values: normalized, review: { on, reason } } } });
 }
 
-module.exports = { FORMAT, VERSION, kinds, definitions, disabledRules, HrConfigurationError, readHrConfiguration, portableValues, storageDate, confirmRule };
+module.exports = { FORMAT, VERSION, guidedOriginPath, kinds, definitions, disabledRules, HrConfigurationError, readHrConfiguration, portableValues, storageDate, confirmRule };

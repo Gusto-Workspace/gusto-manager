@@ -48,21 +48,36 @@ function clockIssues(readiness, sessions, from, to) {
 function reportIssues(readiness, { report, employees, sessions, attendance, restaurantId, from, to }) {
   if (!readiness) return [];
   const selected = new Set(report.rows.map(({ employee }) => employee.id));
-  const blocked = new Set(clockIssues(readiness, sessions.filter((item) => selected.has(String(item.employee))), from, to).map(({ kind }) => kind));
-  function work(day) {
-    if (readiness.missing("overtime", day)) blocked.add("overtime");
-    if (readiness.missing("rules", day)) blocked.add("rules");
+  const blocked = new Map();
+  function add(kind, date, detail) {
+    if (!blocked.has(kind)) blocked.set(kind, new Map());
+    const matches = blocked.get(kind);
+    const key = [detail.employeeId, date, detail.sessionId, detail.shiftId, detail.absenceType].join(":");
+    // Keep the response bounded even for reports with many repeated missing rules.
+    if (matches.size < 12 && !matches.has(key)) matches.set(key, { date, ...detail });
   }
-  function absence(start, end, type) {
+  const includedSessions = sessions.filter((item) => selected.has(String(item.employee)));
+  const forSession = (item) => ({ employeeId: String(item.employee), sessionId: String(item._id),
+    startsAt: item.clockInAt, endsAt: item.clockOutAt });
+  for (const item of includedSessions) {
+    const start = toLocalDateKey(item.clockInAt);
+    const end = toLocalDateKey(item.clockOutAt);
+    if (start <= to && end >= from && missingClockRule(readiness, item)) add("clockRules", start, forSession(item));
+  }
+  function work(day, detail) {
+    if (readiness.missing("overtime", day)) add("overtime", day, detail);
+    if (readiness.missing("rules", day)) add("rules", day, detail);
+  }
+  function absence(start, end, type, detail) {
     const last = end < to ? end : to;
     for (let day = start > from ? start : from; day && day <= last; day = addDaysToDateKey(day, 1)) {
-      if (readiness.missing("absenceRules", day, type)) blocked.add("absenceRules");
-      if (type === "paid_leave" && readiness.missing("leaveRules", day)) blocked.add("leaveRules");
+      if (readiness.missing("absenceRules", day, type)) add("absenceRules", day, { ...detail, absenceType: type });
+      if (type === "paid_leave" && readiness.missing("leaveRules", day)) add("leaveRules", day, { ...detail, absenceType: type });
     }
   }
-  for (const item of sessions) {
+  for (const item of includedSessions) {
     const day = toLocalDateKey(item.clockInAt);
-    if (item.status === "closed" && selected.has(String(item.employee)) && day >= from && day <= to) work(day);
+    if (item.status === "closed" && day >= from && day <= to) work(day, forSession(item));
   }
   for (const employee of employees) {
     if (!selected.has(String(employee._id))) continue;
@@ -70,21 +85,25 @@ function reportIssues(readiness, { report, employees, sessions, attendance, rest
     const requests = new Map((profile?.leaveRequests || []).map((item) => [String(item._id), item]));
     for (const shift of profile?.shifts || []) {
       const day = toLocalDateKey(shift.start);
+      const detail = { employeeId: String(employee._id), shiftId: String(shift._id), startsAt: shift.start, endsAt: shift.end };
       if (!isPlannedAbsence(shift)) {
-        if (day >= from && day <= to) work(day);
+        if (day >= from && day <= to) work(day, detail);
         continue;
       }
       const request = requests.get(String(shift.leaveRequestId));
-      if (!request || request.status === "approved") absence(day, toLocalDateKey(shift.end), shift.absenceType || request?.absenceType || "unspecified");
+      if (!request || request.status === "approved") absence(day, toLocalDateKey(shift.end),
+        shift.absenceType || request?.absenceType || "unspecified", detail);
     }
     for (const request of requests.values()) {
-      if (request.status === "approved") absence(toLocalDateKey(request.start), toLocalDateKey(request.end), request.absenceType || "unspecified");
+      if (request.status === "approved") absence(toLocalDateKey(request.start), toLocalDateKey(request.end),
+        request.absenceType || "unspecified", { employeeId: String(employee._id) });
     }
   }
   for (const mark of attendance) {
-    if (mark.absent && mark.validated && selected.has(String(mark.employee))) absence(mark.shiftDate, mark.shiftDate, "reported");
+    if (mark.absent && mark.validated && selected.has(String(mark.employee))) absence(mark.shiftDate, mark.shiftDate, "reported",
+      { employeeId: String(mark.employee), ...(mark.shift && { shiftId: String(mark.shift) }) });
   }
-  return [...blocked].map((kind) => ({ kind, message: labels[kind] }));
+  return [...blocked].map(([kind, matches]) => ({ kind, message: labels[kind], period: { from, to }, examples: [...matches.values()] }));
 }
 
 module.exports = { payrollReadiness, reportIssues, clockIssues, missingClockRule, messageFor };

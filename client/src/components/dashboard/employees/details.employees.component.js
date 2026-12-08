@@ -34,14 +34,14 @@ function EmployeePayroll({ restaurantId, employeeId, employeeName }) {
   return (
     <section className="overflow-hidden rounded-xl border border-darkBlue/10 bg-white">
       <header className="flex min-h-16 items-center border-b border-darkBlue/10 px-4 midTablet:px-5">
-        <h2 className="text-lg font-semibold">Données de paie</h2>
+        <h2 className="text-lg font-semibold">Données pour préparer la paie</h2>
       </header>
       <div className="flex flex-wrap items-center gap-2 p-4 midTablet:p-5">
         <button type="button" className={action} onClick={() => open("contract")}>Rémunération et contrat</button>
-        <button type="button" className={action} onClick={() => open("amendment")}>Avenant horaire</button>
-        <button type="button" className={action} onClick={() => open("hoursEntry")}>Mouvement du compteur</button>
-        <button type="button" className={action} onClick={() => open("annual")}>Annualisation</button>
-        <button type="button" className={action} onClick={() => open("leave")}>Solde d’ouverture des congés</button>
+        <button type="button" className={action} onClick={() => open("amendment")}>Modifier les heures prévues au contrat</button>
+        <button type="button" className={action} onClick={() => open("hoursEntry")}>Ajuster le compteur d’heures</button>
+        <button type="button" className={action} onClick={() => open("annual")}>Suivi annuel des heures (annualisation)</button>
+        <button type="button" className={action} onClick={() => open("leave")}>Reprendre les soldes de congés</button>
         {saved && <span role="status" className="text-sm text-[#146144]">Données enregistrées.</span>}
       </div>
       {kind && <PersonnelReportInputDialog kind={kind} baseUrl={personnelReportInputsUrl(restaurantId, employeeId)}

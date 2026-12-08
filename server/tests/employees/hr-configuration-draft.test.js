@@ -19,8 +19,10 @@ const Input = require("../../models/personnel-report-input.model");
 const Session = require("../../models/time-clock-session.model");
 const Draft = require("../../models/hr-configuration-draft.model");
 const Audit = require("../../models/hr-configuration-import.model");
+const SkelloImport = require("../../models/skello-import.model");
 const { kinds } = require("../../services/employees/hr-configuration-format.service");
 const { questionnaireRule } = require("../../services/employees/hr-configuration-draft.service");
+const { currentHrModel, hrModel } = require("../../services/employees/hr-convention-model.service");
 const { parseXlsxSheets } = require("../../services/dish-card-import.service");
 const example = require("../../docs/configurations-rh/les-artistes-limoges.json");
 
@@ -40,6 +42,8 @@ test("draft answers distinguish unconfigured, unknown, disabled, zero and explic
   assert.equal(questionnaireRule("rules", family({ mode: "basket", amount: null })).status, "to_confirm");
   assert.equal(questionnaireRule("rules", family({ mode: "combined", basis: "days", quantity: 2 })).status, "to_confirm");
   assert.equal(questionnaireRule("clockRules", { mode: "on", answers: { earlyIn: unknown } }).missing, 6);
+  assert.deepEqual(questionnaireRule("rules", family({ mode: "combined", basis: "days", quantity: 2 })).missingFields, ["amount"]);
+  assert.deepEqual(questionnaireRule("absenceRules", family({ categories: {} })).missingFields, ["reviewCategories"]);
 });
 
 const uri = process.env.GUSTO_CLOCK_TEST_MONGO_URI;
@@ -214,10 +218,16 @@ test("owners and admins share resumable drafts, dated import, history and applic
   const afterLaterImport = await json(`${base}/draft`);
   assert.deepEqual(afterLaterImport.families, complete);
   assert.deepEqual(afterLaterImport.scheduled.clockRules.map(({ date }) => date), [day, later]);
+  assert.deepEqual(afterLaterImport.scheduled.clockRules.map(({ imported }) => imported), [undefined, true]);
   assert.equal(afterLaterImport.planned.clockRules.date, day);
   assert.equal(afterLaterImport.needsSetup, false);
 
-  assert.deepEqual((await importSkello(second, day, example)).batch.kinds, ["clockRules", "rules", "absenceRules", "hoursRules"]);
+  const secondImport = (await importSkello(second, day, example)).batch;
+  assert.deepEqual(secondImport.kinds, ["clockRules", "rules", "absenceRules", "hoursRules"]);
+  await Audit.updateOne({ _id: secondImport.id }, { $unset: { "changes.$[].workflow": 1 } });
+  await Audit.collection.insertMany(Array.from({ length: 16 }, (_, index) => ({ restaurant: second, effect: day, actor: "fictif",
+    source: { source: "gusto" }, changes: [{ id: `unrelated-${index}`, kind: "rules" }], createdAt: new Date("2030-01-01") })));
+  assert.equal((await json(`${ownerBase(second)}/history`, "GET", null, secondToken)).batches.some(({ id }) => id === secondImport.id), false);
   const overSecond = `${ownerBase(second)}/draft`;
   async function reportForImport(date) {
     const query = new URLSearchParams({ from: date, to: date, employeeId: String(importedEmployee) });
@@ -236,6 +246,7 @@ test("owners and admins share resumable drafts, dated import, history and applic
   for (const [kind, version] of Object.entries(imported.planned)) {
     assert.deepEqual(version.values, example.rules[kind].values);
     assert.equal(version.date, day);
+    assert.equal(version.imported, true);
   }
   assert.deepEqual(imported.prefill.clockRules, family(clockValues));
   assert.deepEqual(imported.prefill.rules, family({ mode: "combined", basis: "days", quantity: 2, amount: null }));
@@ -271,7 +282,114 @@ test("owners and admins share resumable drafts, dated import, history and applic
   const withActiveMeals = await json(overSecond, "GET", null, secondToken);
   assert.deepEqual([withActiveMeals.active.rules.date, withActiveMeals.active.rules.values.quantity], [`${currentMonth}-01`, 1]);
   assert.deepEqual([withActiveMeals.planned.rules.date, withActiveMeals.planned.rules.values.quantity], [day, 2]);
+  assert.equal(withActiveMeals.active.rules.imported, undefined);
+  assert.equal(withActiveMeals.planned.rules.imported, true);
   assert.equal(withActiveMeals.prefill.rules.answers.quantity.value, 2);
   assert.equal((await json(`${base}/${batch.id}/restore`, "POST", { confirmed: true })).batch.canRestore, false);
   assert.equal(await Input.countDocuments({ restaurant: first }), 1);
+
+  await t.test("HCR stays a draft until confirmation, retains its version and preserves imported records", async (hcrTest) => {
+    const newRestaurant = objectId();
+    const newOwner = objectId();
+    await Owner.collection.insertOne({ _id: newOwner, firstname: "Propriétaire fictif HCR" });
+    await Restaurant.collection.insertOne({ _id: newRestaurant, name: "Restaurant fictif HCR", owner_id: newOwner, options: { employees: true } });
+    const route = ownerBase(newRestaurant);
+    const owner = auth("owner", newOwner, newRestaurant);
+    const oldRules = await Input.create({ _id: `${newRestaurant}:restaurant:rules:${currentMonth}`, restaurant: newRestaurant,
+      kind: "rules", date: currentMonth, values: { mode: "indemnities", basis: "days", amount: 4.5, quantity: 2 }, revision: 1, updatedBy: "fictif" });
+    const openingBalance = await Input.create({ _id: `${newRestaurant}:test:leave:${earlier}`, restaurant: newRestaurant,
+      employee: importedEmployee, profile: importedProfile, kind: "leave", date: earlier, source: "skello",
+      values: { previousBalance: 8, currentBalance: 3 }, revision: 1, updatedBy: "fictif" });
+    await SkelloImport.create({ restaurant: newRestaurant, from: earlier, to: earlier, status: "complete", mode: "workforce",
+      fingerprint: "synthetic-hcr-history", scope: "month", summary: {}, actor: "fictif" });
+    const setup = { path: "simplified", convention: "hcr", modelVersion: currentHrModel.version };
+    let data = await put({ setup, revision: 0, step: 0, families: {}, effects }, route, owner);
+    assert.deepEqual(data.setup, setup);
+    assert.equal(data.model.version, hrModel(setup.modelVersion).version);
+    assert.equal(data.statuses.clockRules.status, "unconfigured");
+    assert.equal(data.missingKinds.includes("rules"), false);
+    assert.deepEqual(data.migration, { lastImport: { from: earlier, to: earlier }, importedLeaveThrough: earlier });
+    assert.deepEqual((await Draft.findById(newRestaurant).lean()).intents, {});
+    assert.deepEqual(await Input.find({ restaurant: newRestaurant }).sort({ kind: 1 }).lean(), [openingBalance.toObject(), oldRules.toObject()]);
+
+    const proposal = Object.fromEntries(Object.entries(data.model.families.clockRules.gusto)
+      .map(([key, value]) => [key, { ...yes(value), origin: "model" }]));
+    const selected = { ...proposal, roundMinutes: yes(5) };
+    const body = { setup: { ...setup, path: "custom" }, revision: data.revision, step: 6, effects,
+      families: { clockRules: { mode: "on", answers: selected } } };
+    const forged = structuredClone(body);
+    forged.families.clockRules.answers.pause.value = "plannedMinimum";
+    await json(`${route}/draft`, "PUT", { draft: forged }, owner, 400);
+    data = await put(body, route, owner);
+    data = await json(`${route}/draft`, "GET", null, owner);
+    assert.deepEqual(data.families.clockRules.answers, selected);
+    assert.deepEqual(data.setup, { ...setup, path: "custom" });
+    await json(`${route}/draft`, "PUT", { draft: { ...body, revision: data.revision,
+      setup: { path: "custom", convention: "other", modelVersion: null }, families: {} } }, owner, 409);
+    const plan = await json(`${route}/draft/preview`, "POST", { revision: data.revision, effects }, owner);
+    assert.equal(plan.rules.find(({ kind }) => kind === "rules").preserved, true);
+    assert.deepEqual(plan.rules.filter(({ action }) => action === "apply").map(({ kind }) => kind), ["clockRules"]);
+    assert.match(plan.rules.find(({ kind }) => kind === "clockRules").rule.review.reason, /hcr-2026-12-08\.1/);
+    const application = { revision: data.revision, effects, token: plan.token };
+    await json(`${route}/draft/apply`, "POST", { ...application, confirmed: false }, owner, 400);
+    const applied = await json(`${route}/draft/apply`, "POST", { ...application, confirmed: true }, owner);
+    assert.deepEqual(applied.batch.kinds, ["clockRules"]);
+    assert.equal((await json(`${route}/draft`, "GET", null, owner)).planned.clockRules.values.roundMinutes, 5);
+    assert.deepEqual(await Input.findById(oldRules.id).lean(), oldRules.toObject());
+    assert.deepEqual(await Input.findById(openingBalance.id).lean(), openingBalance.toObject());
+
+    await hcrTest.test("publishing a second model only changes the proposal for new setups", async () => {
+      const [inProgress, fresh] = [objectId(), objectId()];
+      await Restaurant.collection.insertMany([inProgress, fresh].map((_id) => ({
+        _id, name: "Restaurant fictif, validation des versions", owner_id: newOwner, options: { employees: true },
+      })));
+      const draftPath = require.resolve("../../services/employees/hr-configuration-draft.service");
+      const modelsPath = require.resolve("../../services/employees/hr-convention-model.service");
+      const originalService = require.cache[draftPath];
+      const originalModels = require.cache[modelsPath].exports;
+      const access = (id) => ({ restaurantId: String(id), ownerId: String(newOwner), actor: String(newOwner) });
+      const draftData = (setup, answers) => ({ setup, revision: 0, step: 0, effects, families: { clockRules: { mode: "on", answers } } });
+      const oldDraft = await originalService.exports.saveDraft({ ...access(inProgress), draft: draftData(setup, proposal) });
+      const oldData = await originalService.exports.draftOverview(access(newRestaurant));
+      const snapshot = () => Promise.all([
+        Input.find({ restaurant: newRestaurant }).sort({ _id: 1 }).lean(),
+        SkelloImport.find({ restaurant: newRestaurant }).sort({ _id: 1 }).lean(),
+        Audit.find({ restaurant: newRestaurant }).sort({ _id: 1 }).lean(),
+        Draft.find({ _id: { $in: [newRestaurant, inProgress] } }).sort({ _id: 1 }).lean(),
+      ]);
+      const before = await snapshot();
+      const secondModel = structuredClone(currentHrModel);
+      secondModel.version = "hcr-test-version-2";
+      secondModel.families.clockRules.gusto.roundMinutes = 10;
+
+      // Reload the service as a new release would, with the old model still in the catalog.
+      require.cache[modelsPath].exports = { ...originalModels, currentHrModel: secondModel,
+        hrModel: (version) => version === secondModel.version ? secondModel : originalModels.hrModel(version) };
+      delete require.cache[draftPath];
+      try {
+        const latest = require(draftPath);
+        assert.deepEqual(await latest.draftOverview(access(newRestaurant)), oldData);
+        const resumed = await latest.draftOverview(access(inProgress));
+        assert.deepEqual(resumed, oldDraft);
+        const oldPreview = await latest.previewDraft({ ...access(inProgress), revision: resumed.revision, effects });
+        assert.equal(oldPreview.rules.find(({ kind }) => kind === "clockRules").rule.values.roundMinutes, 0);
+
+        const freshOverview = await latest.draftOverview(access(fresh));
+        assert.equal(freshOverview.model.version, secondModel.version);
+        assert.equal(freshOverview.model.families.clockRules.gusto.roundMinutes, 10);
+        assert.equal(await Input.countDocuments({ restaurant: fresh }), 0);
+        const newDraft = await latest.saveDraft({ ...access(fresh), draft: draftData(
+          { ...setup, modelVersion: secondModel.version }, { ...proposal, roundMinutes: { ...yes(10), origin: "model" } }) });
+        const newPreview = await latest.previewDraft({ ...access(fresh), revision: newDraft.revision, effects });
+        assert.equal(newPreview.rules.find(({ kind }) => kind === "clockRules").rule.values.roundMinutes, 10);
+        await latest.applyDraft({ ...access(fresh), revision: newDraft.revision, effects, token: newPreview.token, confirmed: true });
+        const programmed = (await latest.draftOverview(access(fresh))).planned.clockRules;
+        assert.deepEqual([programmed.date, programmed.values.roundMinutes], [day, 10]);
+        assert.deepEqual(await snapshot(), before);
+      } finally {
+        require.cache[modelsPath].exports = originalModels;
+        require.cache[draftPath] = originalService;
+      }
+    });
+  });
 });

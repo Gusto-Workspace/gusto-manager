@@ -3,12 +3,14 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/router";
 import axios from "axios";
-import { BriefcaseBusiness, CalendarDays, CalendarOff, ChevronDown, ChevronLeft, ChevronRight, Clock3, Download, FileSpreadsheet, Pencil, Search, TrendingUp, Wallet, X } from "lucide-react";
+import { AlertCircle, ArrowRight, BriefcaseBusiness, CalendarDays, CalendarOff, ChevronDown, ChevronLeft, ChevronRight, Clock3, Download, FileSpreadsheet, Pencil, Search, SlidersHorizontal, TrendingUp, Wallet, X } from "lucide-react";
 import CatalogHeaderDashboardComponent from "../_shared/catalog-header.dashboard.component";
 import { directoryPath } from "./employee-directory.utils.mjs";
-import { formatReportValue, formatReportWeek, isReportPeriod, moveReportPeriod, reportMonth, reportPeriodLabel, visibleReportColumns } from "./personnel-report.utils.mjs";
+import { reportColumnPresentation, reportGroupLabels, formatReportValue, formatReportWeek, isReportPeriod, moveReportPeriod, reportMonth, reportPeriodLabel, visibleReportColumns, weeklyReportPresentation } from "./personnel-report.utils.mjs";
 import PersonnelReportInputDialog, { personnelReportInputsUrl } from "./personnel-report-input.employees.component";
 import HrQuestionnaire from "./hr-questionnaire.employees.component";
+import { hrSteps } from "./hr-questionnaire.mjs";
+import { TIME_CLOCK_REFRESH_EVENT, TIME_CLOCK_STORAGE_KEY } from "../time-clock/time-clock.utils";
 
 const control = "inline-flex min-h-10 min-w-0 items-center gap-2 rounded-lg border border-darkBlue/15 bg-white px-3 text-sm text-darkBlue";
 const button = `${control} justify-center font-semibold hover:bg-lightGrey disabled:opacity-50`;
@@ -28,8 +30,16 @@ const groupStyle = {
 };
 const leaveStatusLabels = {
   needsOpening: "Solde d’ouverture requis",
-  missingContract: "Date de prise de poste manquante",
-  unknownDuration: "Durée de congé à compléter",
+  missingContract: "Date de début du contrat à renseigner",
+  unknownDuration: "Durée de l’absence à préciser",
+};
+const issueHelp = {
+  clockRules: "Des pointages de la période attendent une règle de calcul.",
+  overtime: "Des heures de la période attendent une règle de calcul des majorations.",
+  leaveRules: "Des congés de la période attendent une règle de décompte.",
+  absenceRules: "Vérifiez la règle d’absence et le payeur des motifs utilisés pendant la période.",
+  rules: "Des services de la période attendent une règle de calcul des repas.",
+  payrollOverlap: "Des horaires retenus pour un même salarié se chevauchent.",
 };
 
 function ReportDialog({ title, description, onClose, children }) {
@@ -57,17 +67,16 @@ function ReportDialog({ title, description, onClose, children }) {
   );
 }
 
-function WeekClassification({ hours }) {
+function WeekClassification({ hours, presentation }) {
   const { breakdown, paidAbsences, contractWeek } = hours;
   const rows = [["Volume contractuel de la semaine", contractWeek]];
   if (breakdown) {
-    const source = { validated: "pointages validés", planning: "planning", hybrid: "planning et pointages validés" }[breakdown.source];
-    rows.push([`Travail retenu pour les tranches (${source})`, breakdown.worked],
-      ["Absences assimilées pour les tranches", breakdown.credited]);
+    rows.push(["Heures de travail comptées pour les tranches", breakdown.worked],
+      ["Absences comptées pour les tranches", breakdown.credited]);
     if (!breakdown.credited && !breakdown.needsReview) {
       rows.push(["Travail inclus dans le volume contractuel", Math.min(breakdown.worked, breakdown.target)]);
     }
-    const labels = { extra: "Heures supplémentaires exceptionnelles", structural: "Heures supplémentaires structurelles", complement: "Heures complémentaires" };
+    const labels = { extra: "Heures supplémentaires au-delà du contrat", structural: "Heures supplémentaires prévues au contrat", complement: "Heures complémentaires" };
     for (const [key, duration] of Object.entries(breakdown.bands)) {
       const [, category, rate] = /^(extra|structural|complement)(\d+)$/.exec(key);
       rows.push([`${labels[category]} · ${rate} %`, duration]);
@@ -79,29 +88,57 @@ function WeekClassification({ hours }) {
     <h3 className="mb-2 font-semibold">Répartition hebdomadaire</h3>
     <dl className="divide-y divide-darkBlue/10">{rows.map(([label, minutes]) => <div key={label} className="flex items-baseline justify-between gap-3 py-1.5 text-sm">
       <dt>{label}</dt><dd className="shrink-0 font-semibold tabular-nums">{formatReportValue(minutes, "minutes")}</dd></div>)}</dl>
-    {(!breakdown || breakdown.needsReview) && <p className="mt-1 text-sm">Classification à vérifier selon le contrat, les règles actives et les validations.</p>}
-    {paidAbsences?.incomplete && <p className="mt-1 text-sm">Indemnisation des absences à préciser.</p>}
+    {(!breakdown || breakdown.needsReview) && <p className="mt-1 text-sm">
+      {presentation.reason || (presentation.bandsSource ? "Valeurs des tranches indisponibles pour cette semaine." : "Aucune règle de majoration appliquée cette semaine.")}
+    </p>}
+    {paidAbsences?.incomplete && <p className="mt-1 text-sm">Vérifiez le payeur et la durée des absences prises en compte.</p>}
   </section>;
 }
 
 function ReportHoursDetails({ detail, columns, onClose }) {
-  const { employee, hours, week } = detail;
+  const { employee, hours, week, status } = detail;
+  const presentation = weeklyReportPresentation(hours, status);
   return (
     <ReportDialog title={week ? `Détail des heures · ${week.label}` : "Détail des heures de la période"}
       description={`${employee.firstname} ${employee.lastname}${week ? ` · ${formatReportWeek(week)}` : ""}`} onClose={onClose}>
-      {week && <WeekClassification hours={hours} />}
+      {week && <>
+        <dl className="mb-3 grid gap-2 min-[450px]:grid-cols-2">
+          <div className="rounded-lg bg-[#f6f8fc] p-3">
+            <dt className="text-sm font-semibold">Total de suivi hebdomadaire</dt>
+            <dd className="mt-1 font-semibold tabular-nums">{formatReportValue(hours.retainedWeek, "minutes")}</dd>
+            <dd className="mt-1 text-xs text-darkBlue/75">
+              {presentation.trackingSource}{hours.historicalWeek > 0 && " et données Skello"}. Peut inclure des absences.
+            </dd>
+          </div>
+          <div className="rounded-lg bg-[#eaf1ff] p-3">
+            <dt className="text-sm font-semibold">Total utilisé pour les tranches</dt>
+            <dd className="mt-1 font-semibold tabular-nums">{formatReportValue(presentation.usedForBands, "minutes")}</dd>
+            <dd className="mt-1 text-xs text-darkBlue/75">{presentation.bandsSource || "Aucune règle de tranches"}
+              {hours.breakdown?.credited > 0 && " et absences comptées pour les tranches"}</dd>
+          </div>
+        </dl>
+        {presentation.different && <p className="mb-3 text-sm text-darkBlue/80">
+          {status?.source === "hybrid" || hours.breakdown?.source === "hybrid"
+            ? "Pour les tranches, les pointages validés remplacent les heures planifiées du même service. Les absences comptées peuvent aussi différer."
+            : "Les absences comptées, les données historiques ou la répartition des services peuvent différer selon le total."}
+        </p>}
+        {status?.partialPeriod && <p className="mb-3 text-sm text-darkBlue/80">Incluez le dimanche pour afficher le total de suivi de cette semaine.</p>}
+        {hours.plannedWeekSurplus > 0 && <p className="mb-3 text-sm text-darkBlue/80">
+          Le « + » compare le planning, les absences comptées et l’historique au volume du contrat. Il exclut les arrêts maladie à horaires.
+        </p>}
+        <WeekClassification hours={hours} presentation={presentation} />
+      </>}
       <dl className="grid grid-cols-1 gap-2 mobile:grid-cols-2">
-        {columns.map(({ key, label, type }) => (
+        {columns.map((definition) => {
+          const { key, label, type } = reportColumnPresentation(definition);
+          return (
           <div key={key} className={`rounded-lg px-3 py-2 ${["planned", "paid", "worked"].includes(key) ? "bg-[#eaf1ff]" : "bg-[#f6f8fc]"}`}>
-            <dt className="text-xs font-semibold text-darkBlue/70">{key === "plannedBreak" ? "Pause planifiée" : label}</dt>
+            <dt className="text-xs font-semibold text-darkBlue/70">{label}</dt>
             <dd className="mt-1 font-semibold tabular-nums">{formatReportValue(hours[key], type)}</dd>
           </div>
-        ))}
+        ); })}
       </dl>
-      {week && <p className="mt-3 text-xs text-darkBlue/65">Le détail ci-dessus couvre les jours de la période sélectionnée.</p>}
-      {hours.retainedWeek != null && <p className="mt-2 text-sm font-semibold text-darkBlue">
-        Heures retenues du lundi au dimanche, absences comprises {formatReportValue(hours.retainedWeek, "minutes")}
-      </p>}
+      {week && <p className="mt-3 text-xs text-darkBlue/65">Les valeurs ci-dessus couvrent les jours sélectionnés. Les totaux ci-dessous couvrent le lundi au dimanche.</p>}
       {hours.plannedWeek != null && <p className="mt-2 text-sm text-darkBlue/75">
         Total planifié du lundi au dimanche {formatReportValue(hours.plannedWeek, "minutes")}
       </p>}
@@ -127,23 +164,33 @@ function ReportHoursDetails({ detail, columns, onClose }) {
   );
 }
 
-function WeekCell({ column, hours, employee, onOpen }) {
-  if (!hours) return <span className="text-darkBlue/40">—</span>;
-  const value = formatReportValue(hours.retainedWeek, "decimalHours");
+function WeekCell({ column, hours, status, employee, onOpen }) {
+  const presentation = weeklyReportPresentation(hours, status);
+  if (!hours && !presentation.reason) return <span className="text-darkBlue/55" title="Valeur indisponible">—</span>;
+  const value = formatReportValue(hours?.retainedWeek, "decimalHours");
+  const difference = presentation.different ? ` · ${formatReportValue(presentation.usedForBands, "minutes")} pour les tranches` : "";
   return (
-    <button type="button" aria-label={`Détail ${column.label} pour ${employee.firstname} ${employee.lastname}`}
-      title="Voir les heures prévues, pointées et rémunérées" onClick={() => onOpen({ employee, hours, week: column.week })}
+    <button type="button" aria-label={`Détail ${column.label} pour ${employee.firstname} ${employee.lastname}${difference}`}
+      title={presentation.reason || "Voir le total de suivi et les heures utilisées pour les tranches"}
+      onClick={() => onOpen({ employee, hours: hours || {}, status, week: column.week })}
       className="ml-auto grid w-full justify-items-end rounded-md px-2 py-1 text-[#244b95] hover:bg-[#dbe9ff] focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue">
-      <span className={`font-semibold ${hours.retainedWeek == null ? "text-darkBlue/40" : "text-darkBlue"}`}>{value}</span>
-      {hours.plannedWeekSurplus > 0 && <span className="text-xs font-semibold text-[#a82742]" title="Dépassement du volume contractuel">
-        (+{formatReportValue(hours.plannedWeekSurplus, "decimalHours")})
+      <span className={`font-semibold ${hours?.retainedWeek == null ? "text-darkBlue/60" : "text-darkBlue"}`}>{value}</span>
+      {presentation.different && <span className="text-xs font-medium text-[#244b95]">
+        {formatReportValue(presentation.usedForBands, "minutes")} pour les tranches
+      </span>}
+      {presentation.reason && <span className="max-w-40 text-right text-xs text-darkBlue/70">{presentation.reason}</span>}
+      {hours?.historicalWeek > 0 && <span className="text-xs text-darkBlue/70">Inclut Skello</span>}
+      {hours?.plannedWeekSurplus > 0 && <span className="text-xs font-semibold text-[#a82742]"
+        title="Dépassement du volume contractuel d’après le planning et les absences comptées, hors arrêts maladie à horaires">
+        +{formatReportValue(hours.plannedWeekSurplus, "decimalHours")} h / contrat
       </span>}
     </button>
   );
 }
 
 function ReportTable({ report, open, toggle, onEdit }) {
-  const groups = report.groups.map((group) => ({ ...group, visible: visibleReportColumns(group, open[group.id]),
+  const groups = report.groups.map((group) => ({ ...group, label: reportGroupLabels[group.id] || group.label,
+    visible: visibleReportColumns(group, open[group.id]).map((column) => reportColumnPresentation(column, group.id)),
     style: groupStyle[group.id] || groupStyle.time }));
   const [hoursDetail, setHoursDetail] = useState(null);
   return (
@@ -181,7 +228,7 @@ function ReportTable({ report, open, toggle, onEdit }) {
           </tr>
         </thead>
         <tbody>
-          {report.rows.map(({ employee, values, weeklyHours, former, provisional, mealDays = [], leaveStatus }, index) => (
+          {report.rows.map(({ employee, values, weeklyHours, weekStatus, former, provisional, mealDays = [], leaveStatus }, index) => (
             <tr key={employee.id} className="group odd:bg-white even:bg-[#f6f9fe] hover:bg-[#edf4ff]">
               <th scope="row" className={`${identityCell} z-[5] max-w-[13rem] border-b border-[#e5ebf6] py-2.5 font-semibold group-hover:bg-[#edf4ff] ${index % 2 ? "bg-[#f6f9fe]" : "bg-white"}`}>
                 <div className="flex items-center gap-2">
@@ -214,12 +261,12 @@ function ReportTable({ report, open, toggle, onEdit }) {
                 return <td key={`${group.id}:${column.key}`}
                   className={`${metricCell} border-b border-[#e5ebf6] py-2 ${column.week ? "bg-[#edf4ff]/55 px-1" : ""} ${values[column.key] == null ? "text-darkBlue/40" : ""}`}>
                   {column.week
-                    ? <WeekCell column={column} employee={employee} hours={weeklyHours?.[column.key]} onOpen={setHoursDetail} />
+                    ? <WeekCell column={column} employee={employee} hours={weeklyHours?.[column.key]} status={weekStatus?.[column.key]} onOpen={setHoursDetail} />
                     : column.key === "leaveAvailable" && leaveStatusLabels[leaveStatus] && !former
                       ? <Link href={{ pathname: `${directoryPath}/${employee.id}`, query: { tab: "employment" } }}
                         className="text-xs font-medium text-blue hover:underline">{leaveStatusLabels[leaveStatus]}</Link>
                       : column.key === "premiums" && values.overtimeNeedsReview
-                        ? <span className="text-xs font-medium text-[#815120]" title="Le temps partiel atteint le seuil hebdomadaire à temps plein">À vérifier</span>
+                        ? <span className="text-xs font-medium text-[#815120]" title="Le contrat à temps partiel atteint le seuil du temps plein. Vérifiez la semaine avec votre comptable.">Seuil du temps plein atteint</span>
                       : editable ? <button type="button" className="inline-flex min-h-7 items-center gap-2 rounded px-1.5 hover:bg-[#dbe9ff]"
                       aria-label={`Modifier ${column.label} pour ${employee.firstname} ${employee.lastname}`}
                       onClick={() => onEdit({ kind: column.edit, employee, mealDays, today: report.today })}>
@@ -258,7 +305,7 @@ function PeriodFields({ from, to, onChange }) {
       <label className="flex min-w-0 items-center gap-2 text-xs font-semibold">Au
         <input type="date" required value={end} onChange={(event) => setEnd(event.target.value)} className={control} />
       </label>
-      <button type="submit" className={button}>Appliquer</button>
+      <button type="submit" className={button}>Afficher</button>
       {error && <span role="alert" className="w-full text-xs text-red">{error}</span>}
     </form>
   );
@@ -275,6 +322,7 @@ export default function PersonnelReport({ restaurantId }) {
   const [openGroups, setOpenGroups] = useState(initialGroups);
   const [request, setRequest] = useState(null);
   const [retry, setRetry] = useState(0);
+  const [settingsRevision, setSettingsRevision] = useState(0);
   const [edit, setEdit] = useState(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -286,8 +334,31 @@ export default function PersonnelReport({ restaurantId }) {
   const current = request?.key === requestKey ? request : null;
   const report = current?.report;
   const payrollIssues = report?.payrollIssues || [];
-  const payrollOverlap = payrollIssues.some(({ kind }) => kind === "payrollOverlap");
   const options = request?.options || [];
+  const exportIssues = payrollIssues.map(({ kind, message, examples = [], period }) => {
+    const family = hrSteps.find(([key]) => key === kind);
+    return { kind, label: family?.[1] || (kind === "payrollOverlap" ? "Pointages qui se chevauchent" : message),
+      description: issueHelp[kind] || message, settings: Boolean(family), period: period || { from, to },
+      examples: examples.map((entry) => {
+        const person = options.find(({ id }) => id === entry.employeeId);
+        return { ...entry, name: person && [person.firstname, person.lastname].filter(Boolean).join(" ") };
+      }) };
+  });
+  const firstSetting = report?.canConfigure && exportIssues.find((issue) => issue.settings);
+  const hasOverlap = exportIssues.some(({ kind }) => kind === "payrollOverlap");
+  const count = exportIssues.length;
+  const exportDescription = exportIssues.every(({ settings }) => settings)
+    ? `${count} ${count === 1 ? "réglage à compléter" : "réglages à compléter"} pour exporter votre rapport RH.`
+    : `${count} ${count === 1 ? "point à traiter" : "points à traiter"} pour exporter votre rapport RH.`;
+  function timeClockUrl(example) {
+    return { pathname: `${directoryPath}/time-clock`, query: { from, to,
+      ...((example?.employeeId || employeeId) && { employeeId: example?.employeeId || employeeId }),
+      ...(example?.date && { date: example.date }),
+      ...(example?.sessionId && { sessionId: example.sessionId }),
+      ...(example?.shiftId && { shiftId: example.shiftId }),
+    } };
+  }
+  const firstOverlap = exportIssues.find(({ kind }) => kind === "payrollOverlap")?.examples[0];
   const posts = [...new Set(options.map((item) => item.post).filter(Boolean))].sort((a, b) => a.localeCompare(b, "fr"));
 
   useEffect(() => {
@@ -296,6 +367,18 @@ export default function PersonnelReport({ restaurantId }) {
   }, [search]);
 
   useEffect(() => () => exportRequest.current?.abort(), []);
+
+  useEffect(() => {
+    function refreshAfterClockChange(event) {
+      if (event.type !== "storage" || event.key === TIME_CLOCK_STORAGE_KEY) setRetry((value) => value + 1);
+    }
+    window.addEventListener(TIME_CLOCK_REFRESH_EVENT, refreshAfterClockChange);
+    window.addEventListener("storage", refreshAfterClockChange);
+    return () => {
+      window.removeEventListener(TIME_CLOCK_REFRESH_EVENT, refreshAfterClockChange);
+      window.removeEventListener("storage", refreshAfterClockChange);
+    };
+  }, []);
 
   useEffect(() => {
     if (!exportOpen) return undefined;
@@ -363,14 +446,17 @@ export default function PersonnelReport({ restaurantId }) {
       <CatalogHeaderDashboardComponent title="Rapport RH" onBack={() => router.push(directoryPath)} backLabel="Retour à la gestion du personnel"
         actions={
           <div className="flex flex-wrap gap-2">
-            {report?.canConfigure && <button type="button" className={button} onClick={() => setEdit({ kind: "settings" })}>Paramètres</button>}
+            {report?.canConfigure && <button type="button" className={button} onClick={() => setEdit({ kind: "settings" })}>
+              <SlidersHorizontal size={16} aria-hidden="true" /> Règles RH du restaurant
+            </button>}
             <div ref={exportMenu} className="relative" onKeyDown={(event) => {
               if (event.key === "Escape" && exportOpen) {
                 setExportOpen(false);
                 exportMenu.current?.firstElementChild?.focus();
               }
             }}>
-            <button type="button" aria-expanded={exportOpen} disabled={!report?.rows.length || payrollIssues.length > 0 || exporting || search.trim() !== querySearch}
+            <button type="button" aria-expanded={exportOpen} aria-describedby={payrollIssues.length ? "rh-export-status" : undefined}
+              disabled={!report?.rows.length || payrollIssues.length > 0 || exporting || search.trim() !== querySearch}
               className={button} onClick={() => setExportOpen((value) => !value)}>
               <Download size={16} aria-hidden="true" />{exporting ? "Export en cours…" : "Options d’export"}<ChevronDown size={14} aria-hidden="true" />
             </button>
@@ -383,11 +469,26 @@ export default function PersonnelReport({ restaurantId }) {
           </div>
         }
       />
-      {payrollIssues.length > 0 && <aside role="status" className="rounded-xl border border-darkBlue/15 bg-white p-3 text-sm">
-        <p className="font-semibold">{payrollOverlap ? "Export de paie en attente de correction" : "Paramètre à confirmer"}</p>
-        <p>{payrollOverlap ? "Traitez les points ci-dessous avant d’exporter cette période en Excel."
-          : "Complétez les réglages ci-dessous pour exporter cette période en Excel."}</p>
-        <ul className="list-disc pl-5">{payrollIssues.map(({ kind, message }) => <li key={kind}>{message}</li>)}</ul>
+      {count > 0 && <aside aria-labelledby="rh-export-status"
+        className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 rounded-xl border border-darkBlue/15 bg-white px-3 py-2.5 text-sm min-[375px]:grid-cols-[auto_minmax(0,1fr)_auto]">
+        <span className="grid size-10 shrink-0 place-items-center self-start rounded-lg bg-[#fff4e8] text-[#bd5b12]" aria-hidden="true">
+          <AlertCircle size={19} />
+        </span>
+        <div className="min-w-0">
+          <h2 id="rh-export-status" aria-live="polite" className="font-semibold leading-tight">Export Excel indisponible</h2>
+          <p className="mt-0.5 text-xs leading-snug text-darkBlue/70">{exportDescription}</p>
+          <ul aria-label="Éléments qui bloquent l’export" className="mt-1.5 flex flex-wrap gap-1">
+            {exportIssues.map(({ kind, label }) => <li key={kind} className="rounded-md bg-darkBlue/5 px-2 py-0.5 text-xs font-medium text-darkBlue/75">{label}</li>)}
+          </ul>
+          {!firstSetting && !hasOverlap && <p className="mt-1 text-xs text-darkBlue/70">Le propriétaire peut compléter ces réglages.</p>}
+        </div>
+        {firstSetting ? <button type="button" className={`${button} col-start-2 justify-self-end min-[375px]:col-start-3`}
+          aria-label={`Compléter les réglages, en commençant par ${firstSetting.label}`}
+          onClick={(event) => setEdit({ kind: "settings", family: firstSetting.kind, opener: event.currentTarget, exportIssues })}>
+          Compléter <ArrowRight size={14} aria-hidden="true" />
+        </button> : hasOverlap && <Link className={`${button} col-start-2 justify-self-end min-[375px]:col-start-3`} href={timeClockUrl(firstOverlap)}>
+          Compléter <ArrowRight size={14} aria-hidden="true" />
+        </Link>}
       </aside>}
       <div className="grid min-w-0 gap-3 rounded-xl border border-darkBlue/10 bg-white p-3 midTablet:p-4">
         <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
@@ -401,8 +502,11 @@ export default function PersonnelReport({ restaurantId }) {
           </div>
           <PeriodFields key={`${from}:${to}`} from={from} to={to} onChange={changePeriod} />
           {request?.report?.canConfigure && <HrQuestionnaire key={restaurantId} restaurantId={restaurantId}
-            placementClassName="ml-auto justify-end max-tablet:w-full max-tablet:justify-start"
-            onApplied={() => setRetry((value) => value + 1)} />}
+            placementClassName="midTablet:ml-auto"
+            blockedKinds={payrollIssues.map(({ kind }) => kind)}
+            settingsRevision={settingsRevision}
+            onApplied={() => setRetry((value) => value + 1)}
+            onDraftChanged={() => setRetry((value) => value + 1)} />}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <label className="relative min-w-[min(100%,14rem)] flex-1">
@@ -423,7 +527,7 @@ export default function PersonnelReport({ restaurantId }) {
           {(employeeId || post || search) && <button type="button" className={button}
             onClick={() => { setEmployeeId(""); setPost(""); setSearch(""); setQuerySearch(""); }}>Effacer les filtres</button>}
         </div>
-        {report?.weeks.length > 0 && (
+          {report?.weeks.length > 0 && (
           <p className="text-xs font-semibold text-[#244b95]">
             {report.weeks.length === 1
               ? `Semaine ${report.weeks[0].label.slice(1)}`
@@ -432,6 +536,9 @@ export default function PersonnelReport({ restaurantId }) {
         )}
       </div>
       {exportError && <p className="text-sm text-red" role="alert">{exportError}</p>}
+      {report?.rows.length > 0 && <p className="px-1 text-xs text-darkBlue/70">
+        <strong>—</strong> Indisponible <span className="mx-1" aria-hidden="true">·</span> <strong>0</strong> Valeur calculée ou saisie
+      </p>}
       <div className="min-w-0 overflow-hidden rounded-xl border border-darkBlue/10 bg-white">
         {!current ? <p role="status" className="px-4 py-8 text-sm text-darkBlue/70">Chargement du rapport…</p> :
           current.error ? (
@@ -447,27 +554,30 @@ export default function PersonnelReport({ restaurantId }) {
         <details className="rounded-xl border border-darkBlue/10 bg-white px-4 py-3 text-sm text-darkBlue/75">
           <summary className="cursor-pointer font-semibold">Lire les chiffres du rapport</summary>
           <ul className="mt-2 grid list-disc gap-1 pl-5">
-            <li>Le planning compte les services au jour de leur début. Les heures pointées et rémunérées sont réparties par jour, comme dans la Pointeuse.</li>
-            <li>Les colonnes Sxx additionnent les heures planifiées nettes et les absences prises en compte. Le dépassement du volume contractuel s’affiche en rouge. Une semaine s’affiche si la période va jusqu’à son dimanche. Clique sur le total pour consulter le détail.</li>
-            <li>Les heures rémunérées tiennent compte des corrections et des pauses déduites. Elles peuvent inclure des services en attente de validation.</li>
-            <li>Les absences affichent les événements applicables et distinguent jours calendaires et absences à horaires.</li>
-            <li>Les règles du restaurant déterminent les repas dus. Saisis les repas pris sur place dans « Avantages Nature », y compris zéro. Le rapport calcule les indemnités quand les saisies nécessaires sont renseignées.</li>
-            <li>Les majorations hebdomadaires utilisent la semaine entière pour déclencher les tranches, même si le rapport n’en affiche qu’une partie.</li>
-            <li>Le seuil atteint par un salarié à temps partiel est signalé pour vérification s’il rejoint le seuil du temps plein.</li>
-            <li>Le solde de congés disponible tient compte des congés approuvés planifiés jusqu’à la fin de la période affichée.</li>
-            <li>Les colonnes marquées * nécessitent des données ou règles de paie supplémentaires. Le tiret indique une valeur indisponible.</li>
+            <li>Dans le planning, un service figure au jour de son début. Le détail des pointages répartit les heures sur les jours concernés.</li>
+            <li>Ouvrez une semaine pour voir le total affiché et les heures utilisées pour les tranches. La source des tranches est indiquée dans le détail. Incluez le dimanche pour afficher le total complet.</li>
+            <li>Les heures retenues pour la paie incluent les corrections et les pauses déduites. Certaines sont encore en attente de validation.</li>
+            <li>Les colonnes par motif comptent les événements. Une absence de trois jours peut compter comme un seul événement.</li>
+            <li>En mode mixte, saisissez les repas pris sur place, même si le nombre est zéro. Une saisie manquante peut laisser le nombre de repas à indemniser indisponible.</li>
+            <li>Les tranches utilisent la semaine entière pour calculer le dépassement. L’export présente les dépassements de la période sélectionnée, ou la variation du compteur si ce suivi est actif.</li>
+            <li>Les jours disponibles tiennent compte des congés futurs approuvés jusqu’à la fin de la période affichée.</li>
+            <li>Le tiret indique une valeur indisponible. Zéro indique une valeur calculée ou saisie.</li>
           </ul>
         </details>
       )}
-      {edit && <PersonnelReportInputDialog kind={edit.kind} baseUrl={personnelReportInputsUrl(restaurantId, edit.employee?.id)}
+      {edit && <PersonnelReportInputDialog kind={edit.kind} initialFamily={edit.family}
+        exportIssues={edit.exportIssues && (report ? exportIssues : request?.report?.payrollIssues?.length === 0 ? [] : edit.exportIssues)}
+        checkedExport={Boolean(edit.exportIssues && report && !exportIssues.length)}
+        timeClockUrl={timeClockUrl} baseUrl={personnelReportInputsUrl(restaurantId, edit.employee?.id)}
         overviewUrl={edit.kind === "settings" ? `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/hr-configuration/draft` : undefined}
         employeeName={edit.employee && `${edit.employee.firstname} ${edit.employee.lastname}`}
         from={from} to={to} mealDays={edit.mealDays}
         initialDate={edit.kind === "meals" ? edit.mealDays.find((day) =>
           day.mode === "combined" && (day.due || day.works) && day.taken == null && day.date <= edit.today)?.date :
           edit.kind === "hoursEntry" ? to : from.slice(0, 7)}
-        onClose={() => setEdit(null)} onSaved={({ keepOpen }) => {
+        onClose={() => { setEdit(null); requestAnimationFrame(() => edit.opener?.focus()); }} onSaved={({ keepOpen }) => {
           if (!keepOpen) setEdit(null);
+          if (edit.kind === "settings") setSettingsRevision((value) => value + 1);
           setRetry((value) => value + 1);
         }} />}
     </section>

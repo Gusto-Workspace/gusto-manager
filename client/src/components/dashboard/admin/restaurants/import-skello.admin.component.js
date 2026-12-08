@@ -5,6 +5,7 @@ import { FileSpreadsheet, Upload, X } from "lucide-react";
 import { getAdminAuthConfig } from "../_shared/utils/admin-auth.utils";
 import HrConfigurationAdminComponent from "./hr-configuration.admin.component";
 import HrQuestionnaire from "../../employees/hr-questionnaire.employees.component";
+import { formatHrDate } from "../../employees/hr-questionnaire.mjs";
 
 const outline = "rounded-xl border border-darkBlue/15 bg-white px-3 py-2 text-sm font-semibold text-darkBlue hover:bg-darkBlue/5 disabled:opacity-50";
 const primary = "rounded-xl bg-blue px-3 py-2 text-sm font-semibold text-white hover:bg-blue/90 disabled:opacity-50";
@@ -36,8 +37,9 @@ const individualLabels = {
   administrative: "Données administratives",
 };
 const leaveLabels = {
-  previousAcquired: "N−1 acquis", previousUsed: "N−1 posés", previousBalance: "N−1 solde",
-  currentAcquired: "N acquis", currentUsed: "N posés", currentBalance: "N solde", leaveAvailable: "Disponibles",
+  previousAcquired: "Période précédente (N−1) · acquis", previousUsed: "Période précédente (N−1) · pris",
+  previousBalance: "Période précédente (N−1) · restants", currentAcquired: "Période en cours (N) · acquis",
+  currentUsed: "Période en cours (N) · pris", currentBalance: "Période en cours (N) · restants", leaveAvailable: "Total disponible repris",
 };
 const outcomeLabels = { imported: "Repris", preserved: "Conservés", ignored: "Non repris" };
 const displayValue = new Intl.NumberFormat("fr-FR");
@@ -223,11 +225,11 @@ export default function ImportSkelloAdminComponent({ restaurantId, disabled }) {
       <h3 className="text-sm font-semibold text-darkBlue">Configuration et migration RH</h3>
       <div className="grid gap-3 mobile:grid-cols-2">
         <div className="grid content-between gap-2">
-          <p className="text-sm text-darkBlue/75">Le restaurant utilisait Skello ? Importez son fichier de configuration pour reprendre les règles RH disponibles dans Gusto.</p>
-          <HrConfigurationAdminComponent restaurantId={restaurantId} disabled={disabled} className={importAction} label="Importer depuis Skello" />
+          <p className="text-sm text-darkBlue/75">Comparez les règles collectives d’un fichier JSON avec celles du restaurant et programmez les règles confirmées.</p>
+          <HrConfigurationAdminComponent restaurantId={restaurantId} disabled={disabled} className={importAction} label="Importer des règles RH (JSON)" />
         </div>
         <div className="grid content-between gap-2">
-          <p className="text-sm text-darkBlue/75">Le restaurant n’utilisait pas Skello ? Renseignez progressivement ses paramètres RH à l’aide d’un questionnaire guidé.</p>
+          <p className="text-sm text-darkBlue/75">Reprenez les règles avec le restaurateur et complétez les informations manquantes étape par étape.</p>
           <HrQuestionnaire key={restaurantId} restaurantId={restaurantId} admin disabled={disabled} className={importAction} />
         </div>
       </div>
@@ -269,26 +271,31 @@ export default function ImportSkelloAdminComponent({ restaurantId, disabled }) {
                       onChange={(event) => { setFile(event.target.files?.[0] || null); setPreview(null); setResult(null); setError(""); }} />
                   </label>
                   <label className="grid gap-1 text-sm">
-                    <span>Périmètre du rapport source</span>
+                    <span>Période à reprendre du fichier</span>
                     <select value={scope} disabled={loading} className="rounded-lg border border-darkBlue/15 bg-white p-2"
                       onChange={(event) => { setScope(event.target.value); setPreview(null); setError(""); }}>
-                      <option value="weeks">Semaines ISO complètes</option>
-                      <option value="month">Période de la synthèse Skello</option>
+                      <option value="weeks">Semaines complètes du lundi au dimanche</option>
+                      <option value="month">Dates de la synthèse Skello</option>
                     </select>
                   </label>
                 </div>
+                <p className="text-sm text-darkBlue/75">{scope === "weeks"
+                  ? "Reprend les semaines entières du fichier, y compris les jours aux extrémités qui sont hors de la synthèse."
+                  : "Limite les jours repris aux dates de début et de fin de la synthèse Skello."} Les dates exactes apparaissent après analyse, avant tout enregistrement.</p>
                 <button type="button" onClick={analyze} disabled={!file || loading} className={outline}>Analyser le fichier</button>
               </>}
 
               {preview && <section className="space-y-3 border-t border-darkBlue/10 pt-4" aria-label="Aperçu de l’import">
-                <h3 className="font-semibold">Aperçu avant import</h3>
-                <p className="text-sm">{periodLabel(preview.period)}</p>
+                <h3 className="font-semibold">Salariés et historique à reprendre</h3>
+                <p className="text-sm">Période reprise · {periodLabel(preview.period)}</p>
+                {preview.monthly && <p className="text-xs text-darkBlue/75">Synthèse du classeur · {periodLabel(preview.monthly)}</p>}
+                <p className="text-sm text-darkBlue/75">Rapprochez une ligne pour rattacher son historique à un salarié existant. Créez un dossier si le salarié est absent de Gusto, ou ignorez la ligne pour la laisser hors de l’import.</p>
                 {preview.unsupported?.length > 0 && <details className="rounded-lg border border-darkBlue/10 p-3 text-sm">
                   <summary>Périmètre et limites du classeur</summary>
                   <ul className="mt-2 list-disc pl-5">{preview.unsupported.map((message) => <li key={message}>{message}</li>)}</ul>
                 </details>}
                 {preview.issues.length > 0 && <details className="rounded-lg border border-darkBlue/10 p-3 text-sm">
-                  <summary>Observations sur le classeur source</summary>
+                  <summary>Points à vérifier dans le fichier</summary>
                   <ul className="mt-2 list-disc pl-5">{preview.issues.map(({ reason, count }) => <li key={reason}>{reason} ({count})</li>)}</ul>
                 </details>}
                 {preview.alreadyImported && <p role="status" className="text-sm">Ce fichier a déjà été importé dans ce restaurant.</p>}
@@ -302,7 +309,7 @@ export default function ImportSkelloAdminComponent({ restaurantId, disabled }) {
                   {preview.rows.map((row) => <div key={row.order} className="grid gap-2 rounded-xl border border-darkBlue/10 p-3 text-sm">
                     <div>
                       <p className="font-semibold">{row.firstname} {row.lastname}{row.payrollCode && ` · ${row.payrollCode}`}</p>
-                      <p className="text-darkBlue/70">{[row.post, row.type, row.volume != null && `${row.volume} h/semaine`, row.start && `du ${row.start}`, row.end && `au ${row.end}`].filter(Boolean).join(" · ")}</p>
+                      <p className="text-darkBlue/70">{[row.post, row.type, row.volume != null && `${row.volume.toLocaleString("fr-FR")} h/semaine`, row.start && `du ${formatHrDate(row.start)}`, row.end && `au ${formatHrDate(row.end)}`].filter(Boolean).join(" · ")}</p>
                     </div>
                     <label className="grid gap-1">
                       Action pour {row.firstname} {row.lastname}

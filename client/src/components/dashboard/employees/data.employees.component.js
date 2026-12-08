@@ -24,11 +24,11 @@ export default function DataEmployeesComponent({ section, employee, profile, onS
 
   const fields = isEmployment ? [
     { key: "post", label: t("labels.post"), value: value("post"), required: true },
-    { key: "dateOnPost", label: t("labels.dateOnPost"), value: date ? String(date).slice(0, 10) : "", type: "date" },
+    { key: "dateOnPost", label: "Date de début du contrat dans ce restaurant", value: date ? String(date).slice(0, 10) : "", type: "date" },
     { key: "contractType", label: "Type de contrat", value: employment.contractType ?? "", options: contractTypes },
-    { key: "payrollCode", label: "Matricule de paie", value: employment.payrollCode ?? "", maxLength: 64 },
-    { key: "contractualValue", label: "Volume horaire", value: employment.contractualUnit || employment.contractualValue ? employment.contractualValue ?? "" : "", type: "number" },
-    { key: "contractualUnit", label: "Unité", value: employment.contractualUnit ?? "", options: Object.keys(contractUnits) },
+    { key: "payrollCode", label: "Matricule dans le logiciel de paie", value: employment.payrollCode ?? "", maxLength: 64 },
+    { key: "contractualValue", label: "Heures au contrat", value: employment.contractualUnit || employment.contractualValue ? employment.contractualValue ?? "" : "", type: "number" },
+    { key: "contractualUnit", label: "Période du volume horaire", value: employment.contractualUnit ?? "", options: Object.keys(contractUnits) },
   ] : [
     { key: "firstname", label: t("labels.firstname"), value: value("firstname"), required: true },
     { key: "lastname", label: t("labels.lastname"), value: value("lastname"), required: true },

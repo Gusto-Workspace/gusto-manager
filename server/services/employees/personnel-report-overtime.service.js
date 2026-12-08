@@ -294,7 +294,7 @@ function calculateOvertime({ days, absences, shifts, weeks, rules, contractMinut
     const recoveryUsed = effectiveDays.reduce((sum, day) => sum + day.recoveryUsed, 0);
     const counterEffective = effectiveDays.reduce((sum, day) => sum + day.worked + day.credited +
       (rule.creditedAbsences.includes("compensatory_rest") ? 0 : day.recoveryUsed), 0);
-    const weekResult = { ...week, days: effectiveDays, complete, payrollOverlap, delta: complete ? counterEffective - target : null, recoveryUsed,
+    const weekResult = { ...week, days: effectiveDays, complete, payrollOverlap, needsValidation, volumeKnown, delta: complete ? counterEffective - target : null, recoveryUsed,
       planningAttribution: rule.planningAttribution,
       exceptional: null, premiumBonus: 0 };
     weekData.push(weekResult);

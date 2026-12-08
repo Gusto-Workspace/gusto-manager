@@ -47,7 +47,7 @@ const {
   buildWorkbookBuffer,
 } = require("../services/excel/render-time-clock-export-workbook.service");
 const { buildPersonnelReport, validateReportFilters, listWeeks } = require("../services/employees/personnel-report.service");
-const { validInputDate, validateValues, restaurantInputKinds, indexReportInputs } = require("../services/employees/personnel-report-pay.service");
+const { validInputDate, validateValues, restaurantInputKinds, indexReportInputs, usesOptionalMealAmount, withStoredMealAmount } = require("../services/employees/personnel-report-pay.service");
 const { versionedCollectiveKinds, ruleAt } = require("../services/employees/personnel-report-rule-dates.service");
 const { payrollReadiness, reportIssues, clockIssues, missingClockRule, messageFor } = require("../services/employees/hr-payroll-readiness.service");
 const { ledgerStart, effectiveContract, planningContractTarget, annualPeriod } = require("../services/employees/personnel-report-ledgers.service");
@@ -384,7 +384,10 @@ async function sendPersonnelReport(req, res, excel) {
     inputs: [...inputs, ...history], detail: excel });
   const payrollIssues = reportIssues(await payrollReadiness(restaurantId), { report, employees, sessions, attendance, restaurantId, from, to });
   const hasOverlap = report.rows.some(({ values }) => values.payrollOverlap);
-  if (hasOverlap) payrollIssues.unshift({ kind: "payrollOverlap", message: payrollOverlapMessage });
+  if (hasOverlap) payrollIssues.unshift({ kind: "payrollOverlap", message: payrollOverlapMessage, period: { from, to },
+    examples: report.rows.flatMap(({ overlaps }) => overlaps || [])
+      .sort((left, right) => Number(right.date >= from && right.date <= to) - Number(left.date >= from && left.date <= to) ||
+        left.date.localeCompare(right.date)).slice(0, 12) });
   if (!excel) return res.json({ ...report, payrollIssues, today: toLocalDateKey(new Date()), canConfigure: req.user.role === "owner" });
   if (payrollIssues.length) return res.status(409).json({ message: hasOverlap ? payrollOverlapMessage : messageFor(payrollIssues), payrollIssues });
 
@@ -492,13 +495,25 @@ async function reportInputHandler(req, res, next) {
           .sort({ date: -1 }).select("date").lean();
         return res.json({ date: latest?.date || null });
       }
-      const item = await PersonnelReportInput.findById(id).select("values revision").lean();
+      const [item, leaveRule] = await Promise.all([
+        PersonnelReportInput.findById(id).select("values revision").lean(),
+        kind === "leave" && PersonnelReportInput.findOne({ restaurant: restaurantId, employee: null, profile: null,
+          kind: "leaveRules", date: { $lte: addDaysToDateKey(date, 1) } }).sort({ date: -1 }).select("values.referenceMonth").lean(),
+      ]);
+      if (kind === "leave") return res.json({ values: item?.values || {}, revision: item?.revision || 0,
+        leaveReferenceMonth: leaveRule?.values?.referenceMonth || null });
       if (item) return res.json({ values: item.values, revision: item.revision });
       const previous = restaurantInput && await PersonnelReportInput.findOne({ restaurant: restaurantId, kind, date: { $lt: date } })
         .sort({ date: -1 }).select("values").lean();
       return res.json({ values: previous?.values || {}, revision: 0 });
     }
-    const values = validateValues(kind, req.body?.values, date);
+    let submitted = req.body?.values;
+    if (kind === "rules" && usesOptionalMealAmount(submitted) && !Object.hasOwn(submitted, "amount")) {
+      const current = await PersonnelReportInput.findOne({ restaurant: restaurantId, employee: null, profile: null,
+        kind, date: { $lte: date } }).sort({ date: -1 }).select("values").lean();
+      submitted = withStoredMealAmount(submitted, current?.values);
+    }
+    const values = validateValues(kind, submitted, date);
     const revision = req.body?.revision;
     if (versionedCollectiveKinds.includes(kind) && (date === "-"
       ? await PersonnelReportInput.exists({ restaurant: restaurantId, kind, date: { $ne: "-" } })

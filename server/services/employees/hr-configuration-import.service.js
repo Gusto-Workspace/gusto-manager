@@ -7,7 +7,7 @@ const Input = require("../../models/personnel-report-input.model");
 const Import = require("../../models/hr-configuration-import.model");
 const { addDaysToDateKey, isValidDateKey, toLocalDateKey } = require("./time-clock.service");
 const { validateValues } = require("./personnel-report-pay.service");
-const { FORMAT, VERSION, kinds, disabledRules, HrConfigurationError, readHrConfiguration, portableValues, storageDate, confirmRule } = require("./hr-configuration-format.service");
+const { FORMAT, VERSION, guidedOriginPath, kinds, disabledRules, HrConfigurationError, readHrConfiguration, portableValues, storageDate, confirmRule } = require("./hr-configuration-format.service");
 
 const audience = "gusto-hr-configuration";
 const secret = () => createHmac("sha256", process.env.JWT_SECRET).update(audience + "/v1").digest();
@@ -109,7 +109,7 @@ function compareRules(configuration, effects, records, questionnaireEdits) {
     if (hasExistingMealAmount && !conflictingMealMode) {
       rule = { ...rule, values: { ...rule.values, amount: previous.amount } };
     }
-    if (kind === "absenceRules" && (rule.preserveUnspecified || rule.origin.path === "Assistant de configuration RH Gusto") &&
+    if (kind === "absenceRules" && (rule.preserveUnspecified || rule.origin.path === guidedOriginPath) &&
         rule.values && Object.keys(rule.values.categories).length) {
       const categories = { ...previous?.categories };
       for (const [type, proposed] of Object.entries(rule.values.categories)) {
@@ -123,7 +123,7 @@ function compareRules(configuration, effects, records, questionnaireEdits) {
     if (hasExistingMealAmount && !conflictingMealMode) {
       reason = ["Le montant unitaire déjà enregistré dans Gusto est conservé.", reason].filter(Boolean).join(" ");
     }
-    const changingCounter = kind === "hoursRules" && rule.origin.path === "Assistant de configuration RH Gusto" && rule.values?.start;
+    const changingCounter = kind === "hoursRules" && rule.origin.path === guidedOriginPath && rule.values?.start;
     const changesCounterOpening = changingCounter && previous?.start && previous.start !== rule.values.start;
     const reopensCounter = changingCounter && !previous?.start && records.some((item) =>
       item.kind === kind && item.date < date && item.values?.start);
@@ -254,7 +254,7 @@ async function applyImport({ restaurantId, actor, ownerId, beforeApply, configur
       } else {
         await Input.create([{ _id: id, restaurant: restaurant._id, kind, date, values, revision, updatedBy: actor }], { session });
       }
-      changes.push({ id, kind, date, effect, origin: rule.origin, review: rule.review, before: exact && { values: exact.values, revision: exact.revision },
+      changes.push({ id, kind, date, effect, workflow: questionnaireEdits ? "guided" : "import", origin: rule.origin, review: rule.review, before: exact && { values: exact.values, revision: exact.revision },
         previousEffective: snapshot.current && { date: snapshot.current.date, values: snapshot.current.values }, after: { values, revision } });
     }
     const [batch] = await Import.create([{ restaurant: restaurant._id, actor, effect: changes.map((item) => item.effect).sort()[0],

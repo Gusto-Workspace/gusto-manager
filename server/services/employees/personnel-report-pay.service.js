@@ -33,6 +33,13 @@ function validInputDate(kind, date) {
   return isValidDateKey(date);
 }
 
+const usesOptionalMealAmount = (values) => ["indemnities", "tickets"].includes(values?.mode);
+
+function withStoredMealAmount(values, previous) {
+  if (!usesOptionalMealAmount(values) || Object.hasOwn(values, "amount") || previous?.mode !== values.mode) return values;
+  return { ...values, amount: previous.amount ?? null };
+}
+
 function validateValues(kind, values, date) {
   if (!values || typeof values !== "object" || Array.isArray(values)) return null;
   if (kind === "overtime") return validateOvertimeRules(values);
@@ -251,4 +258,5 @@ function calculateReportMeals({ days, filters, rules, taken, openingHours, start
   return { values, mealDays };
 }
 
-module.exports = { validInputDate, validateValues, indexReportInputs, updateMonthlyVariables, calculateReportMeals, restaurantInputKinds };
+module.exports = { validInputDate, validateValues, indexReportInputs, updateMonthlyVariables, calculateReportMeals, restaurantInputKinds,
+  usesOptionalMealAmount, withStoredMealAmount };

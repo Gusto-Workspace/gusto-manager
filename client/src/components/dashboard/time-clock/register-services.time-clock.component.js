@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Eye, Plus } from "lucide-react";
 import { secondary } from "./register-controls.time-clock.component";
 import { filterServices, groupClockServices, shiftDate } from "./register-employees.utils.mjs";
@@ -49,8 +49,15 @@ function payrollChanges(day, paid, draft) {
   };
 }
 
-function ServiceRow({ person, day, former, employeeView, service, busy, onDay, onSession, onEdit, onNote, onAnomalies, onReview }) {
+function ServiceRow({ person, day, former, employeeView, service, busy, onDay, onSession, onEdit, onNote, onAnomalies, onReview, target }) {
   const { shift, session, paid } = service;
+  const selected = Boolean(target?.sessionId ? target.sessionId === (session?.id || paid?.id) : target?.shiftId && target.shiftId === shift?.id);
+  const row = useRef(null);
+  useEffect(() => {
+    if (!selected) return;
+    row.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    row.current?.focus({ preventScroll: true });
+  }, [selected]);
   const mealCount = session?.mealCount ?? (shift?.mealCount ?? (shift?.reportedAbsent ? 0 : undefined));
   const canEditMeals = session ? session.mealEditable !== false : Boolean(shift && !shift.absence);
   const initial = {
@@ -112,7 +119,8 @@ function ServiceRow({ person, day, former, employeeView, service, busy, onDay, o
     });
   }
 
-  return <tr className={`group ${tableRow}`}>
+  return <tr ref={row} tabIndex={selected ? -1 : undefined}
+    className={`group ${tableRow} ${selected ? "outline outline-2 -outline-offset-2 outline-blue" : ""}`}>
     <th scope="row" className={`${cell} sticky left-0 z-[1] whitespace-nowrap bg-white text-left group-hover:bg-[#f8f8fb]`}>
       {employeeView ? <button type="button" aria-label={identifier} className={`${action} capitalize`} onClick={() => onDay(day.date, person)}>
         {compactDate.format(new Date(day.date + "T12:00:00Z"))}
@@ -186,7 +194,7 @@ function ServiceRow({ person, day, former, employeeView, service, busy, onDay, o
   </tr>;
 }
 
-export default function ClockServices({ rows, employeeView, filter, busy, onDay, onSession, onEdit, onNote, onAnomalies, onReview }) {
+export default function ClockServices({ rows, employeeView, filter, busy, onDay, onSession, onEdit, onNote, onAnomalies, onReview, target }) {
   const visible = rows.flatMap(({ employee, day, former }) => {
     const services = groupClockServices(day);
     const items = services.length || employeeView || filter ? filterServices(services, filter) : [{ key: "empty" }];
@@ -205,7 +213,7 @@ export default function ClockServices({ rows, employeeView, filter, busy, onDay,
       </tr></thead>
       <tbody>{visible.map(({ employee, day, former, service }) =>
         <ServiceRow key={`${employee.id}:${day.date}:${service.key}:${service.session?.revision ?? service.paid?.revision ?? 0}:${service.shift?.absenceRevision ?? 0}:${service.session?.mealCount ?? service.shift?.mealCount ?? ""}`}
-          person={employee} day={day} former={former} employeeView={employeeView} service={service} busy={busy}
+          person={employee} day={day} former={former} employeeView={employeeView} service={service} busy={busy} target={target}
           onDay={onDay} onSession={onSession} onEdit={onEdit} onNote={onNote} onAnomalies={onAnomalies} onReview={onReview} />,
       )}</tbody>
     </table>

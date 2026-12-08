@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/router";
+import Link from "next/link";
 import axios from "axios";
 import Calendar from "react-calendar";
 import "react-calendar/dist/Calendar.css";
@@ -17,7 +18,7 @@ import {
   dateLabel, hours, name, statusLabel, tableCell, tableFrame, tableHead, tableHeading, tableRow,
 } from "./register-presentation.time-clock";
 import {
-  formatMinutes, getAuthConfig, getTimeClockAnomalyLabel, normalizeSearchText, toLocalDateKey,
+  emitTimeClockRefresh, formatMinutes, getAuthConfig, getTimeClockAnomalyLabel, normalizeSearchText, toLocalDateKey,
   TIME_CLOCK_REFRESH_EVENT, TIME_CLOCK_STORAGE_KEY,
 } from "./time-clock.utils";
 
@@ -172,12 +173,19 @@ export default function TimeClockRegister({ restaurantId, employees: restaurantE
   const root = `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/time-clock`;
   const refresh = useCallback(() => setVersion((current) => current + 1), []);
   const preselected = router.query.employeeId;
+  const issueDay = typeof router.query.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(router.query.date) ? router.query.date : null;
+  const issueSession = typeof router.query.sessionId === "string" ? router.query.sessionId : null;
+  const issueShift = typeof router.query.shiftId === "string" ? router.query.shiftId : null;
+  const reportPeriod = ["from", "to"].every((key) => typeof router.query[key] === "string" && /^\d{4}-\d{2}-\d{2}$/.test(router.query[key]))
+    ? { from: router.query.from, to: router.query.to } : null;
 
   useEffect(() => {
-    if (typeof preselected === "string") {
-      setView("employees");
-    }
-  }, [preselected]);
+    if (issueDay) {
+      setDate(issueDay);
+      setDayCategory("services");
+      setView("day");
+    } else if (typeof preselected === "string") setView("employees");
+  }, [issueDay, preselected]);
 
   useEffect(() => {
     if (view === "employees") return undefined;
@@ -187,7 +195,8 @@ export default function TimeClockRegister({ restaurantId, employees: restaurantE
       setError("Sélectionnez une période de 31 jours maximum.");
       return () => controller.abort();
     }
-    const params = view === "day" ? { from: date, to: date }
+    const params = view === "day" ? { from: date, to: date,
+      ...(date === issueDay && typeof preselected === "string" && { employeeId: preselected }) }
       : { from, to, view: "history", ...(employee && { employeeId: employee }) };
     const requestKey = JSON.stringify(params);
     setError("");
@@ -202,7 +211,7 @@ export default function TimeClockRegister({ restaurantId, employees: restaurantE
         if (!controller.signal.aborted) setError(failure.response?.data?.message || "Impossible de charger les pointages.");
       });
     return () => controller.abort();
-  }, [date, employee, from, root, to, version, view]);
+  }, [date, employee, from, issueDay, preselected, root, to, version, view]);
 
   useEffect(() => {
     function onStorage(event) { if (event.key === TIME_CLOCK_STORAGE_KEY) refresh(); }
@@ -291,7 +300,7 @@ export default function TimeClockRegister({ restaurantId, employees: restaurantE
       const { data: saved } = await axios({ method, url: `${root}/${path}`, data: values, ...getAuthConfig() });
       setDialog(null);
       setNotice(typeof message === "function" ? message(saved) : message);
-      refresh();
+      emitTimeClockRefresh();
     } catch (failure) {
       setDialogError(failure.response?.data?.message || "Enregistrement impossible.");
       if (failure.response?.status === 409) refresh();
@@ -404,6 +413,11 @@ export default function TimeClockRegister({ restaurantId, employees: restaurantE
       </div>}
       {notice && <p role="status" className="rounded-xl bg-emerald-50 px-4 py-2 text-sm text-emerald-900">{notice}</p>}
       {!dialog && dialogError && <p role="alert" className="rounded-xl bg-red/5 p-4 text-sm text-red">{dialogError}</p>}
+      {reportPeriod && <p className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-blue/5 px-4 py-2 text-sm text-darkBlue">
+        <span>Rapport RH du {reportPeriod.from.split("-").reverse().join("/")} au {reportPeriod.to.split("-").reverse().join("/")}.
+          {issueDay && " Le service signalé est repéré dans la journée."}</span>
+        <Link className="font-semibold text-blue underline" href={{ pathname: "/dashboard/employees/reports", query: reportPeriod }}>Retour au Rapport RH</Link>
+      </p>}
       <ClockEmployees active={view === "employees"} root={root} restaurantId={restaurantId} roster={restaurantEmployees}
         preselected={preselected} version={version} WeekControl={ClockWeek} onDay={jumpToDay}
         serviceActions={serviceActions} onReviewPeriod={reviewPeriod} />
@@ -415,7 +429,8 @@ export default function TimeClockRegister({ restaurantId, employees: restaurantE
         {dayCategory === "absences" ? (plannedAbsences.length
           ? <PlannedAbsencesTable absences={plannedAbsences} byEmployee />
           : <p className="rounded-2xl bg-white p-6 text-sm text-darkBlue/70">Aucune absence planifiée pour cette journée.</p>)
-          : <ClockServices rows={rows} filter={filter} {...serviceActions} />}
+          : <ClockServices rows={rows} filter={filter} {...serviceActions}
+            target={date === issueDay ? { sessionId: issueSession, shiftId: issueShift } : null} />}
       </>}
       {data && view === "history" && (history.length ? <ClockHistory entries={history} open={(entry) => openDialog({ type: "history", entry })} />
         : <p className="rounded-2xl bg-white p-6 text-sm text-darkBlue/70">Aucun événement pour cette période.</p>)}
