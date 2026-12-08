@@ -3,7 +3,8 @@ const { test } = require("node:test");
 const { DateTime } = require("luxon");
 const { buildPersonnelReport, validateReportFilters } = require("../../services/employees/personnel-report.service");
 const { buildPersonnelReportWorkbook } = require("../../services/excel/render-personnel-report-workbook.service");
-const { validateValues, validInputDate } = require("../../services/employees/personnel-report-pay.service");
+const { validateValues, validInputDate, withStoredMealAmount, calculateReportMeals } = require("../../services/employees/personnel-report-pay.service");
+const { reportIssues } = require("../../services/employees/hr-payroll-readiness.service");
 
 const date = (value) => DateTime.fromISO(value, { zone: "Europe/Paris" }).toJSDate();
 const restaurant = { name: "Restaurant fictif", opening_hours: [] };
@@ -667,4 +668,54 @@ test("Excel preserves five sheets and grouped headers, encodes typed dates and h
   assert.doesNotMatch(sheet, /<f[ >]/);
   assert.match(files["xl/worksheets/sheet3.xml"], / s="5"><v>/);
   assert.match(files["xl/worksheets/sheet5.xml"], /Soldes saisis dans la fiche salarié/);
+});
+
+test("the hybrid overtime basis can differ from the tracking total without changing either calculation", () => {
+  const from = "2026-11-02", to = "2026-11-08", week = "2026-W45";
+  const employee = profileEmployee(workWeek(from, [8, 8, 8, 8, 8]), [], { contractualUnit: "week", contractualValue: 35 });
+  const start = employee.restaurantProfiles[0].shifts[0].start;
+  const localHour = DateTime.fromJSDate(start, { zone: "Europe/Paris" });
+  const clockIn = localHour.toFormat("yyyy-MM-dd'T'HH:mm"), clockOut = localHour.plus({ hours: 10 }).toFormat("yyyy-MM-dd'T'HH:mm");
+  const sessions = [session("first", clockIn, clockOut, { reviews: [{ type: "validated", at: date(clockOut) }] })];
+  const run = (source, end = to) => report({ from, to: end, employee, sessions,
+    inputs: [input("overtime", from, validateValues("overtime", { ...overtimeRules, source }))] }).rows[0];
+  const hybrid = run("hybrid");
+  assert.equal(hybrid.weeklyHours[week].retainedWeek, 2400);
+  assert.equal(hybrid.weeklyHours[week].breakdown.worked, 2520);
+  assert.equal(hybrid.weeklyHours[week].exceptional, 420);
+  assert.equal(run("planning").weeklyHours[week].exceptional, 300);
+  const validated = run("validated");
+  assert.equal(validated.weeklyHours[week].retainedWeek, null);
+  assert.equal(validated.weekStatus[week].needsValidation, true);
+  assert.equal(run("hybrid", "2026-11-06").weekStatus[week].partialPeriod, true);
+});
+
+test("meal reference amounts survive an omitted field, with explicit null and mode changes respected", () => {
+  const day = "2026-11-02";
+  for (const mode of ["tickets", "indemnities"]) {
+    const values = { mode, basis: "days", quantity: 2 };
+    const previous = { ...values, amount: 4.5 };
+    const rule = validateValues("rules", withStoredMealAmount(values, previous));
+    const cleared = validateValues("rules", withStoredMealAmount({ ...values, amount: null }, previous));
+    assert.equal(rule.amount, 4.5);
+    assert.equal(cleared.amount, null);
+    assert.equal(withStoredMealAmount(values, { ...previous, mode: "combined" }).amount, undefined);
+    assert.equal(withStoredMealAmount(values, { ...previous, amount: 0 }).amount, 0);
+    const run = (v) => calculateReportMeals({ days: [{ date: day, shifts: [{ id: "service" }], payroll: [], sessions: [] }],
+      filters: { from: day, to: day }, rules: [{ date: "2026-11", values: v }], taken: new Map([[day, 1]]) });
+    assert.deepEqual(run(rule).values, run(cleared).values);
+    assert.equal(run(rule).mealDays[0].cost, 4.5);
+    assert.equal(run(cleared).mealDays[0].cost, null);
+  }
+});
+
+test("export blockers identify the scoped employee, service, date and period without adding a condition", () => {
+  const from = "2026-11-02", to = "2026-11-08";
+  const shift = { _id: "service", start: date(`${from}T09:00`), end: date(`${from}T17:00`) };
+  const employee = profileEmployee([shift]);
+  const data = { report: { rows: [{ employee: { id: employeeId } }] }, employees: [employee], sessions: [], attendance: [], restaurantId, from, to };
+  const missing = { missing: (kind) => kind === "rules" };
+  assert.deepEqual(reportIssues(missing, data), [{ kind: "rules", message: "Repas et indemnités", period: { from, to },
+    examples: [{ date: from, employeeId, shiftId: shift._id, startsAt: shift.start, endsAt: shift.end }] }]);
+  assert.deepEqual(reportIssues({ missing: () => false }, data), []);
 });

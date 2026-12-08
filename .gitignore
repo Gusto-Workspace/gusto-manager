@@ -22,6 +22,8 @@
 # Service worker et runtime Workbox générés par next-pwa
 /client/public/sw.js
 /client/public/workbox-*.js
+/client/public/worker-*.js
+/client/public/worker-*.js.map
 
 # Sorties locales reproductibles de diagnostic et benchmark
 /server/diagnostics/

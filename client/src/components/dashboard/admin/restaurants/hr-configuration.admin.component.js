@@ -5,57 +5,58 @@ import { Download, Settings2, X } from "lucide-react";
 import useDialogBackdrop from "../../_shared/use-dialog-backdrop";
 import { getAdminAuthConfig } from "../_shared/utils/admin-auth.utils";
 import { InputFields } from "../../employees/personnel-report-input.employees.component";
-import { hrRuleHelp } from "../../employees/hr-rule-help.mjs";
+import { hrExamples, hrRuleHelp } from "../../employees/hr-rule-help.mjs";
 import frenchPlanning from "../../../../../public/locales/fr/planning.json";
+
+import { formatHrDate, formatHrMinutes, hrFamilies, hrFieldLabels, hrOptions, hrWeekdayLabels, mealAmountLabel, mealQuantityLabel } from "../../employees/hr-questionnaire.mjs";
 
 const outline = "rounded-xl border border-darkBlue/15 bg-white px-3 py-2 text-sm font-semibold hover:bg-darkBlue/5 disabled:opacity-50";
 const primary = "rounded-xl bg-blue px-3 py-2 text-sm font-semibold text-white hover:bg-blue/90 disabled:opacity-50";
-const families = { clockRules: "Pointeuse", overtime: "Heures majorées", rules: "Repas", leaveRules: "Congés payés",
-  absenceRules: "Absences", hoursRules: "Compteur d’heures" };
-const statuses = { confirmed: "Confirmé", to_confirm: "À confirmer", unavailable: "Indisponible" };
-const actions = { apply: "À appliquer", skipped: "Ignoré", unchanged: "Identique", blocked: "Bloqué" };
+const families = hrFamilies;
+const statuses = { confirmed: "Prêt à appliquer", to_confirm: "À confirmer", unavailable: "Indisponible" };
+const actions = { apply: "À programmer", skipped: "En attente", unchanged: "Règle conservée", blocked: "À corriger" };
 const actionColors = { apply: "bg-emerald-50 text-emerald-800", skipped: "bg-amber-50 text-amber-900",
   blocked: "bg-amber-50 text-amber-900", unchanged: "bg-slate-100 text-slate-700" };
-const fields = { enabled: "Actif", earlyIn: "Arrivée en avance", lateIn: "Arrivée en retard", earlyOut: "Départ anticipé",
-  lateOut: "Départ tardif", roundMinutes: "Arrondi (min)", pause: "Pause déduite", mode: "Mode", basis: "Base", quantity: "Quantité",
-  amount: "Montant unitaire (€)", criteria: "Critères", nightStart: "Début de nuit", nightEnd: "Fin de nuit", nightRate: "Taux nuit (%)",
-  sundayRate: "Taux dimanche (%)", holidayRate: "Taux fériés (%)", source: "Source des heures", ordinary: "Seuil temps plein (h)",
-  firstEnd: "Fin de la première tranche (h)", secondEnd: "Fin de la deuxième tranche (h)", firstRate: "Premier taux (%)",
-  secondRate: "Deuxième taux (%)", lastRate: "Dernier taux (%)", complementBand: "Première tranche complémentaire (%)",
-  complementFirstRate: "Premier taux complémentaire (%)", complementLastRate: "Dernier taux complémentaire (%)",
-  workdays: "Jours de travail de référence", weekdays: "Jours travaillés", creditedAbsences: "Absences assimilées", paidLeaveDays: "Base de valorisation CP",
-  planningAttribution: "Rattachement au jour", plannedNightGross: "Nuit avant pause planifiée", countHolidays: "Compter les fériés",
-  structuralMonthly: "Mensualiser les heures structurelles", startMonth: "Premier mois d’acquisition", referenceMonth: "Mois de début du cycle",
-  unit: "Décompte", excludeHolidays: "Exclure les fériés", preserveCarry: "Reporter les reliquats", assimilated: "Absences assimilées",
-  categories: "Règles par absence", start: "Date de début", enhanced: "Majorer le compteur" };
-const names = { clocked: "Heure pointée", planned: "Heure prévue", plannedFallback: "Pause prévue si aucune pause pointée",
-  plannedMinimum: "Au moins la pause prévue", planning: "Planning", hybrid: "Planning remplacé par les pointages validés",
-  validated: "Pointages validés", shiftStart: "Début du service", days: "Jour travaillé", combined: "Avantages en nature et indemnités",
-  indemnities: "Indemnités uniquement", tickets: "Titres-restaurant", basket: "Prime panier", service: "Par service",
-  criteria: "Selon critères", monthly: "Par mois", businessDays: "Jours ouvrables", workdays: "Jours ouvrés" };
-const payers = { employer: "Employeur", thirdParty: "Tiers", unpaid: "Non indemnisée" };
+const names = { ...hrOptions.clockSource, ...hrOptions.pause, ...hrOptions.source, ...hrOptions.unit, ...hrOptions.mode, ...hrOptions.basis,
+  shiftStart: hrOptions.planningAttribution };
+const payers = hrOptions.payers;
+const fieldLabel = (key, kind, values) => key === "amount" ? mealAmountLabel(values?.mode)
+  : key === "quantity" ? mealQuantityLabel(values?.basis)
+    : key === "weekdays" ? hrWeekdayLabels[kind] : hrFieldLabels[key] || key;
 const weekdays = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
 const absenceName = (id) => frenchPlanning.absenceTypes[id] || (id === "reported" ? "Absence de pointage validée" : "Motif non précisé");
 
 function display(value, field) {
-  if (value == null) return "—";
-  if (field === "pause" && value === "clocked") return "Pause réellement pointée";
-  if (value === 0 && field === "roundMinutes") return "Aucun";
+  if (value == null) return { paidLeaveDays: hrOptions.planningLeaveDays, planningAttribution: hrOptions.splitAtMidnight }[field] || "—";
+  if (field === "pause") return hrOptions.pause[value];
+  if (value === 0 && field === "roundMinutes") return "Aucun arrondi";
+  if (["start", "startMonth"].includes(field)) return formatHrDate(value);
+  if (field === "referenceMonth") return new Intl.DateTimeFormat("fr-FR", { month: "long", timeZone: "UTC" })
+    .format(new Date(Date.UTC(2026, value - 1, 1)));
+  if (typeof value === "number") {
+    const formatted = value.toLocaleString("fr-FR", { maximumFractionDigits: 2 });
+    if (field === "roundMinutes") return `${formatted} min`;
+    if (field === "amount") return `${formatted} €`;
+    if (field === "complementBand" || field.endsWith("Rate")) return `${formatted} %`;
+    if (["ordinary", "firstEnd", "secondEnd"].includes(field)) return `${formatted} h`;
+    if (["workdays", "paidLeaveDays"].includes(field)) return `${formatted} jours`;
+    return formatted;
+  }
   if (typeof value === "boolean") return value ? "Oui" : "Non";
   if (field === "categories") return Object.entries(value).map(([type, { payer, meal }]) =>
     `${absenceName(type)} · ${payers[payer] || "Payeur à compléter"} · ${meal == null ? "Repas à compléter" : `${meal} repas/jour`}`).join(" / ") || "Aucun";
   if (field === "weekdays") return value.map((index) => weekdays[index - 1]).join(", ") || "Aucun";
   if (field === "criteria") return value.map(({ start, end, minimum, maximum }) =>
-    [start && `${start}–${end}`, minimum != null && `plus de ${minimum} min`, maximum != null && `moins de ${maximum} min`]
+    [start && `${start}–${end}`, minimum != null && `plus de ${formatHrMinutes(minimum)}`, maximum != null && `moins de ${formatHrMinutes(maximum)}`]
       .filter(Boolean).join(", ")).join(" / ");
   if (Array.isArray(value)) return value.map(absenceName).join(", ") || "Aucune";
   return Object.hasOwn(names, value) ? names[value] : String(value);
 }
 
-export function RuleValues({ values }) {
+export function RuleValues({ values, kind }) {
   return <dl className="grid gap-2 text-sm mobile:grid-cols-2">
     {Object.entries(values).map(([key, value]) => <div key={key}>
-      <dt className="font-semibold">{fields[key]}</dt>
+      <dt className="font-semibold">{fieldLabel(key, kind, values)}</dt>
       <dd>{display(value, key)}</dd>
     </div>)}
   </dl>;
@@ -70,20 +71,28 @@ export function compatibleDate(kind, day) {
 }
 
 export function Comparison({ preview, minimum, busy, onDate, onReview }) {
+  const { observations = [], questions = [] } = preview;
+  const firstDifference = preview.rules.find(({ action }) => action === "apply")?.kind;
   return <section aria-label="Comparaison des règles RH" className="min-w-0 space-y-3 max-midTablet:[overflow-wrap:anywhere]">
-    <p className="text-sm"><strong>{preview.metadata.establishment}</strong> → <strong>{preview.target.name}</strong></p>
+    {preview.metadata.establishment !== preview.target.name && <p className="text-sm">
+      <strong>{preview.metadata.establishment}</strong> → <strong>{preview.target.name}</strong>
+    </p>}
     {preview.rules.map(({ kind, effect, previous, previousDate, rule, action, reason, financialReview, preserved }) => {
       const keys = preserved ? [] : [...new Set([...Object.keys(previous || {}), ...Object.keys(rule.values || {})])];
       const source = preview.metadata.source === "skello" ? preview.sourceRules?.[kind] : null;
       const mobileKeys = [...new Set([...keys, ...Object.keys(source?.values || {})])];
-      const currentLabel = previousDate && previousDate !== "-" ? `Gusto (${previousDate})` : "Gusto actuel";
+      const currentLabel = previousDate && previousDate !== "-" ? `Valeur enregistrée (${formatHrDate(previousDate)})` : "Valeur enregistrée";
       const changed = (field) => rule.values && JSON.stringify(previous?.[field]) !== JSON.stringify(rule.values[field]);
       const help = hrRuleHelp[kind];
-      return <details open={action === "apply"} key={kind} className="rounded-xl border border-darkBlue/10 p-3">
-        <summary className="cursor-pointer text-sm font-semibold">{families[kind]} <span className={`ml-2 rounded-md px-2 py-0.5 text-xs ${actionColors[action]}`}>{actions[action]}</span></summary>
+      const examples = hrExamples[kind];
+      return <details open={kind === firstDifference} key={kind} className="rounded-xl border border-darkBlue/10 p-3">
+        <summary className="cursor-pointer text-sm font-semibold">{families[kind]}
+          <span className={`ml-2 rounded-md px-2 py-0.5 text-xs ${actionColors[action]}`}>{actions[action]}</span>
+          {action === "apply" && <span className="ml-2 text-xs font-normal text-darkBlue/70">À partir du {formatHrDate(effect)}</span>}
+        </summary>
         <p className="mt-2 text-sm">{help.intro}</p>
-        <p className="mt-2 text-xs text-darkBlue/75">{statuses[rule.status]} · {rule.origin.system === "skello" ? "Skello" : "Gusto"} · {rule.origin.path} · {rule.origin.consultedOn}</p>
-        {rule.review && <p className="mt-1 text-sm">Validé pour Gusto le {rule.review.on} · {rule.review.reason}</p>}
+        <p className="mt-2 text-xs text-darkBlue/75">{statuses[rule.status]} · {rule.origin.system === "skello" ? "Skello" : "Gusto"} · {rule.origin.path} · {formatHrDate(rule.origin.consultedOn)}</p>
+        {rule.review && <p className="mt-1 text-sm">Validé pour Gusto le {formatHrDate(rule.review.on)} · {rule.review.reason}</p>}
         {rule.note && <p className="mt-1 text-sm">{rule.note}</p>}
         {reason && <p className="mt-1 text-sm">{reason}</p>}
         {!preserved && <label className="mt-2 grid gap-1 text-sm">Date d’effet · {families[kind]}
@@ -93,9 +102,11 @@ export function Comparison({ preview, minimum, busy, onDate, onReview }) {
         </label>}
         {mobileKeys.length > 0 && <dl className="mt-2 space-y-2 text-sm midTablet:hidden">
           {mobileKeys.map((field) => <div key={field} className={`rounded-lg border border-darkBlue/10 p-3 ${changed(field) ? "bg-blue/5" : ""}`}>
-            <dt className="font-semibold">{fields[field]}</dt>
+            <dt className="font-semibold">{fieldLabel(field, kind, rule.values || previous)}</dt>
             <dd>
               {help[field] && <p className="mt-1 text-xs text-darkBlue/70">{help[field]}</p>}
+              {examples?.[field] && <details className="text-xs"><summary className="cursor-pointer text-blue">Voir un exemple</summary>
+                <p>{examples[field]}</p></details>}
               <dl className="mt-2 space-y-2">
                 {source && <div>
                   <dt className="text-xs font-medium text-darkBlue/75">{source.origin.system === "skello" ? "Valeur Skello" : "Valeur du fichier (origine Gusto)"}</dt>
@@ -106,7 +117,7 @@ export function Comparison({ preview, minimum, busy, onDate, onReview }) {
                   <dd>{display(previous?.[field], field)}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs font-medium text-darkBlue/75">Proposition Gusto</dt>
+                  <dt className="text-xs font-medium text-darkBlue/75">Réglage proposé</dt>
                   <dd>{display(rule.values?.[field], field)}</dd>
                 </div>
               </dl>
@@ -114,10 +125,12 @@ export function Comparison({ preview, minimum, busy, onDate, onReview }) {
           </div>)}
         </dl>}
         {keys.length > 0 && <div className="mt-2 hidden overflow-x-auto midTablet:block"><table className="w-full text-left text-sm">
-          <thead><tr><th className="py-1 pr-3">Réglage</th><th className="pr-3">{currentLabel}</th><th>Proposition Gusto</th></tr></thead>
+          <thead><tr><th className="py-1 pr-3">Réglage</th><th className="pr-3">{currentLabel}</th><th>Réglage proposé</th></tr></thead>
           <tbody>{keys.map((field) => <tr key={field} className={`border-t border-darkBlue/10 ${changed(field) ? "bg-blue/5" : ""}`}>
-            <th scope="row" className="max-w-48 py-1 pr-3 font-medium">{fields[field]}
-              {help[field] && <span className="block text-xs font-normal text-darkBlue/70">{help[field]}</span>}</th>
+            <th scope="row" className="max-w-48 py-1 pr-3 font-medium">{fieldLabel(field, kind, rule.values || previous)}
+              {help[field] && <span className="block text-xs font-normal text-darkBlue/70">{help[field]}</span>}
+              {examples?.[field] && <details className="text-xs font-normal"><summary className="cursor-pointer text-blue">Voir un exemple</summary>
+                <p>{examples[field]}</p></details>}</th>
             <td className="min-w-24 break-words pr-3">{display(previous?.[field], field)}</td>
             <td className="min-w-24 break-words">{display(rule.values?.[field], field)}</td>
           </tr>)}</tbody>
@@ -131,23 +144,23 @@ export function Comparison({ preview, minimum, busy, onDate, onReview }) {
         </details>}
       </details>;
     })}
-    {preview.observations.length > 0 && <details className="rounded-xl border border-darkBlue/10 p-3">
-      <summary className="cursor-pointer text-sm font-semibold">Observations et correspondances ({preview.observations.length})</summary>
-      <dl className="mt-2 divide-y divide-darkBlue/10">{preview.observations.map((item) => <div className="py-2" key={item.id}>
+    {observations.length > 0 && <details className="rounded-xl border border-darkBlue/10 p-3">
+      <summary className="cursor-pointer text-sm font-semibold">Observations et correspondances ({observations.length})</summary>
+      <dl className="mt-2 divide-y divide-darkBlue/10">{observations.map((item) => <div className="py-2" key={item.id}>
         <dt className="text-sm font-semibold">{item.label} · {statuses[item.status]}</dt>
         <dd className="text-sm">{display(item.value)}{item.gusto && ` · Gusto : ${item.gusto}`}</dd>
         {item.note && <dd className="text-sm">{item.note}</dd>}
         <dd className="text-xs text-darkBlue/65">{item.origin.system === "gusto" ? "Gusto" : "Skello"} · {item.origin.path} · {item.origin.consultedOn}</dd>
       </div>)}</dl>
     </details>}
-    {preview.questions.length > 0 && <div className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+    {questions.length > 0 && <div className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
       <h3 className="font-semibold">À valider avec le restaurant ou le comptable</h3>
-      <ul className="mt-1 list-disc space-y-1 pl-5">{preview.questions.map((item, index) => <li key={index}>{item}</li>)}</ul>
+      <ul className="mt-1 list-disc space-y-1 pl-5">{questions.map((item, index) => <li key={index}>{item}</li>)}</ul>
     </div>}
   </section>;
 }
 
-export default function HrConfigurationAdminComponent({ restaurantId, disabled, className, label = "Importer une configuration RH" }) {
+export default function HrConfigurationAdminComponent({ restaurantId, disabled, className, label = "Importer des règles RH" }) {
   const dialog = useRef(null);
   const opener = useRef(null);
   const [overview, setOverview] = useState(null);
@@ -286,13 +299,14 @@ export default function HrConfigurationAdminComponent({ restaurantId, disabled, 
           {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-900">{error}</p>}
           {message && <p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900">{message}</p>}
           <form className="flex flex-wrap items-end gap-3" onSubmit={analyze}>
-            <label className="grid min-w-0 gap-1 text-sm font-semibold">Fichier JSON<input type="file" accept=".json,application/json"
+            <label className="grid min-w-0 gap-1 text-sm font-semibold">Fichier de règles RH (.json)<input type="file" accept=".json,application/json"
               disabled={!isCurrent || busy} className="w-full max-w-72 text-sm" onChange={(event) => { setFile(event.target.files?.[0] || null); resetPreview(); }} /></label>
-            <label className="grid gap-1 text-sm font-semibold">À partir du<input type="date" value={effect} required min={overview?.minimumDate}
+            <label className="grid gap-1 text-sm font-semibold">Première date d’application proposée<input type="date" value={effect} required min={overview?.minimumDate}
               disabled={!isCurrent || busy} className="rounded-lg border border-darkBlue/20 px-2 py-1.5"
               onChange={(event) => { setEffect(event.target.value); resetPreview(); }} /></label>
             <button type="submit" className={primary} disabled={!isCurrent || busy || !file || !effect}>Comparer les règles</button>
           </form>
+          <p className="text-sm text-darkBlue/75">L’aperçu indique les dates proposées. Les majorations et le compteur commencent un lundi. Les congés et les repas commencent le premier d’un mois.</p>
           <button type="button" onClick={download} disabled={!isCurrent || busy} className={`${outline} inline-flex items-center gap-2`}>
             <Download size={16} aria-hidden="true" /> Exporter la configuration actuelle
           </button>
@@ -308,7 +322,7 @@ export default function HrConfigurationAdminComponent({ restaurantId, disabled, 
             <h3 className="font-semibold">Historique des imports</h3>
             <ul className="mt-2 space-y-2">{overview.batches.map((batch) => <li key={batch.id}
               className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-darkBlue/5 p-3 text-sm">
-              <span>{batch.source.establishment} · {batch.effect} · {batch.kinds.map((kind) => families[kind]).join(", ")}{batch.restoredAt && " · Restauré"}</span>
+              <span>{batch.source.establishment} · {formatHrDate(batch.effect)} · {batch.kinds.map((kind) => families[kind]).join(", ")}{batch.restoredAt && " · Restauré"}</span>
               {batch.canRestore && <button type="button" className={outline} disabled={busy} onClick={() => setRestore(batch)}>Restaurer</button>}
               {!batch.canRestore && !batch.restoredAt && <button type="button" className={outline} disabled={busy}
                 onClick={() => scheduleRestore(batch)}>Préparer une restauration future</button>}

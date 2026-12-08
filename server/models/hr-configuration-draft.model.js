@@ -7,6 +7,7 @@ const schema = new mongoose.Schema({
   families: { type: mongoose.Schema.Types.Mixed, required: true },
   intents: { type: mongoose.Schema.Types.Mixed, default: {} },
   effects: { type: mongoose.Schema.Types.Mixed, default: {} },
+  setup: { type: mongoose.Schema.Types.Mixed, default: null },
   applications: { type: Number, default: 0, select: false },
 }, { minimize: false, timestamps: true });
 

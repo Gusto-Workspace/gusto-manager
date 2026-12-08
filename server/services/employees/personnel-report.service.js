@@ -721,8 +721,13 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
     values.referenceWorked = values.payrollOverlap ? null : actualWork.flat().reduce((sum, item) => sum + item.workedMinutes, 0);
     values.referencePause = values.payrollOverlap ? null : actualWork.flat().reduce((sum, item) => sum + item.breakMinutes, 0);
     values.referenceDays = values.payrollOverlap ? null : actualWork.filter((entry) => entry.some((item) => item.workedMinutes > 0)).length;
+    const weekStatus = {};
     for (const week of weeks) {
       const worked = workedWeeks.get(week.key);
+      const rule = overtime.find(({ date }) => date <= week.from)?.values;
+      weekStatus[week.key] = { partialPeriod: week.to > to, source: rule?.enabled ? rule.source : null,
+        overlap: Boolean(worked?.payrollOverlap), needsValidation: Boolean(worked?.needsValidation && !worked?.payrollOverlap),
+        missingContract: worked ? !worked.volumeKnown : !values.contractStart || values.weeklyHours == null };
       // The complete week sets the threshold. Only additions inside the report are exported.
       const visibleDays = [...(worked?.days || [])].filter(({ date }) => from <= date && to >= date);
       const exceptional = worked?.exceptional == null || (worked.planningAttribution && week.to > to) ? null : visibleDays
@@ -733,7 +738,6 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
         const plannedWeek = fullWeekPlanned.get(week.key) ?? 0;
         const history = historicalWeekMinutes.get(week.key) ?? 0;
         const timedSickness = worked?.days.reduce((sum, day) => sum + day.timedSickness, 0) ?? 0;
-        const rule = overtime.find(({ date }) => date <= week.from)?.values;
         const { target, credited } = weeklyPlanningCoverage(week, fullWeekAbsences, workedDates, rule, contractDates, leaveCredits);
         const strictlyValidated = validatedWeeks.has(week.key);
         const validatedTotal = strictlyValidated && worked?.complete
@@ -781,7 +785,11 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
       filters: { from: detailStart, to: detailEnd }, rules, taken, openingHours: restaurant.opening_hours,
       start: values.contractStart, end: values.contractEnd, workById: reportWork, absenceMeals: schedule.absenceMeals, requiresValidatedWork,
     }), detailRange).mealDays;
-    return { employee, former, provisional, values, weeklyHours, absencesByType, mealDays, leaveBalance, leaveStatus,
+    const overlaps = values.payrollOverlap ? registerDays.flatMap((day) => day.payroll.filter((item) => item.payrollOverlap)
+      .map((item) => ({ employeeId: employee.id, date: day.date, sessionId: item.id, ...(item.shiftId && { shiftId: item.shiftId }),
+        startsAt: item.clockInAt, endsAt: item.clockOutAt }))) : [];
+    return { employee, former, provisional, values, weeklyHours, weekStatus, absencesByType, mealDays, leaveBalance, leaveStatus,
+      ...(overlaps.length && { overlaps }),
       ...(detail && { establishment: employment.primaryEstablishment, tardiness,
         days: detailDays.map((day) => ({ ...day, shifts: day.shifts.filter((shift) => !shift.absence),
           premium: overtimeResult.daily.get(day.date),
