@@ -204,7 +204,7 @@ export function HrFieldHelp({ example, children, label }) {
   </details>;
 }
 
-export function HrChoiceCards({ fieldKey, options, value, onChange, disabled, required }) {
+export function HrChoiceCards({ fieldKey, options, value, onChange, disabled, required, compact }) {
   const id = useId();
   const descriptions = hrOptionDetails[fieldKey];
   return <div className={`grid gap-2 ${options.length === 3 ? "min-[660px]:grid-cols-3" : "min-[520px]:grid-cols-2 [&>*:last-child:nth-child(odd)]:col-span-full"}`}>
@@ -218,14 +218,14 @@ export function HrChoiceCards({ fieldKey, options, value, onChange, disabled, re
           className="mt-0.5 size-4 shrink-0 accent-blue" onChange={() => onChange(key)} />
         <span className="min-w-0">
           <span className="block text-sm font-semibold leading-snug">{label}</span>
-          {descriptions[key] && <span className="mt-1 block text-xs leading-snug text-darkBlue/75">{descriptions[key]}</span>}
+          {!compact && descriptions[key] && <span className="mt-1 block text-xs leading-snug text-darkBlue/75">{descriptions[key]}</span>}
         </span>
       </label>;
     })}
   </div>;
 }
 
-export function HrTranches({ partTime, values, field }) {
+export function HrTranches({ partTime, values, field, readOnly }) {
   const number = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 });
   const hours = (key) => values[key] != null && values[key] !== "" ? `${number.format(values[key])} h` : "…";
   const rows = partTime ? [
@@ -237,7 +237,7 @@ export function HrTranches({ partTime, values, field }) {
     ["Dernière tranche", `Au-delà de ${hours("secondEnd")}`, null, "lastRate"],
   ];
   return <div className="grid gap-3">
-    {!partTime && field("ordinary")}
+    {!readOnly && !partTime && field("ordinary")}
     <table className="w-full table-fixed text-left text-sm">
       <caption className="sr-only">{partTime ? "Tranches des heures complémentaires" : "Tranches des heures supplémentaires"}</caption>
       <thead><tr className="bg-darkBlue/5">
@@ -246,17 +246,17 @@ export function HrTranches({ partTime, values, field }) {
       </tr></thead>
       <tbody>{rows.map(([name, range, bound, rate]) => <tr key={rate} className="border-b border-darkBlue/10 align-top">
         <td className="space-y-1 px-2 py-2">
-          <p className="font-semibold">{name}</p>
-          <p className="text-xs text-darkBlue/75">{range}</p>
-          {bound && field(bound)}
+          {!readOnly && <p className="font-semibold">{name}</p>}
+          <p className={readOnly ? "text-sm" : "text-xs text-darkBlue/75"}>{range}</p>
+          {!readOnly && bound && field(bound)}
         </td>
-        <td className="px-2 py-2">{field(rate)}</td>
+        <td className="px-2 py-2">{readOnly ? <strong>{values[rate] == null ? "—" : `${number.format(values[rate])} %`}</strong> : field(rate)}</td>
       </tr>)}</tbody>
     </table>
-    <HrFieldHelp label={partTime ? "Exemple temps partiel" : "Exemple temps plein"} example={partTime
+    {!readOnly && <HrFieldHelp label={partTime ? "Exemple temps partiel" : "Exemple temps plein"} example={partTime
       ? "Exemple fictif. Pour un contrat de 21 h et une première tranche de 10 %, une semaine de 24 h donne 2 h 06 au premier taux et 54 min au suivant."
-      : "Exemple fictif. Avec un seuil de 35 h et des limites à 39 h et 43 h, 45 h donnent 4 h dans la première tranche, 4 h dans la deuxième et 2 h dans la dernière."} />
-    {!partTime && field("structuralMonthly")}
+      : "Exemple fictif. Avec un seuil de 35 h et des limites à 39 h et 43 h, 45 h donnent 4 h dans la première tranche, 4 h dans la deuxième et 2 h dans la dernière."} />}
+    {!readOnly && !partTime && field("structuralMonthly")}
   </div>;
 }
 

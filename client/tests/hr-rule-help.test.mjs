@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { hrExamples, hrRuleHelp } from "../src/components/dashboard/employees/hr-rule-help.mjs";
-import { hrAnswerActions, hrModelFields, hrPreparedAnswers, hrProposedEffectMinimum, hrSections, hrSetupScreen, hrSteps, mealAmountHelp, questionsFor } from "../src/components/dashboard/employees/hr-questionnaire.mjs";
+import { hrAnswerActions, hrFamilyReview, hrModelFields, hrPreparedAnswers, hrProposedEffectMinimum, hrResumeStep, hrSections, hrSetupScreen, hrSteps, mealAmountHelp, questionsFor } from "../src/components/dashboard/employees/hr-questionnaire.mjs";
 import convention from "../../server/services/employees/hr-convention-model.service.js";
 
 test("the six settings families share contextual help with the migration preview", () => {
@@ -70,6 +70,36 @@ test("HCR prépare uniquement les réponses absentes et distingue modèle et pra
   assert.deepEqual(hrPreparedAnswers("clockRules", { mode: "off", answers: {} }, model), {});
   assert.deepEqual(hrPreparedAnswers("clockRules", { mode: "unknown", answers: {} }, model), {});
   assert.equal(hrModelFields("clockRules", model).earlyIn.value, "clocked");
+});
+
+test("le récapitulatif HCR distingue les propositions, les décisions et les valeurs différées", () => {
+  const { currentHrModel: model } = convention;
+  const family = { mode: "on", answers: {
+    ordinary: { status: "confirmed", origin: "model", value: 35 },
+    firstEnd: { status: "confirmed", value: 40 },
+    secondEnd: { status: "to_confirm" },
+  } };
+  const status = { status: "to_confirm", missingFields: ["source", "secondEnd", "firstRate", "secondRate"] };
+  const review = hrFamilyReview("overtime", family, status, model);
+  assert.deepEqual(review.counts, { confirmed: 1, custom: 1 });
+  assert.deepEqual(review.actions.map(({ key }) => key), ["source", "secondEnd"]);
+  assert.match(review.actions[1].message, /proposition différée à confirmer/);
+  assert.equal(review.prepared.firstRate.value, 10);
+  assert.equal(review.prepared.secondEnd, undefined);
+  assert.deepEqual(hrFamilyReview("overtime", family, status, null).actions, hrAnswerActions("overtime", family, status));
+});
+
+test("la reprise simplifiée avance vers la première étape utile et conserve les règles enregistrées", () => {
+  const overview = {
+    step: 0, active: { clockRules: {} }, planned: { hoursRules: {} },
+    statuses: { overtime: { status: "confirmed" }, absenceRules: { status: "not_applicable" } },
+  };
+  assert.equal(hrResumeStep(overview), 3);
+  assert.equal(hrResumeStep({ ...overview, step: 5 }), 5);
+  assert.equal(hrResumeStep({ ...overview, step: 6 }), 3);
+  overview.active.leaveRules = {};
+  overview.planned.rules = {};
+  assert.equal(hrResumeStep(overview), hrSteps.length);
 });
 
 test("le choix initial laisse place au brouillon et les propositions de dates suivent l’historique", () => {

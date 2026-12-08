@@ -288,6 +288,28 @@ test("owners and admins share resumable drafts, dated import, history and applic
   assert.equal((await json(`${base}/${batch.id}/restore`, "POST", { confirmed: true })).batch.canRestore, false);
   assert.equal(await Input.countDocuments({ restaurant: first }), 1);
 
+  await t.test("an explicit absence-rule disablement is visible after programming and survives legacy storage", async () => {
+    const restaurantId = objectId();
+    await Restaurant.collection.insertOne({ _id: restaurantId, name: "Désactivation fictive", owner_id: firstOwner, options: { employees: true } });
+    const route = ownerBase(restaurantId);
+    const owner = auth("owner", firstOwner, restaurantId);
+    const data = await put({ revision: 0, step: 6, effects, families: { absenceRules: { mode: "off", answers: {} } } }, route, owner);
+    const preview = await json(`${route}/draft/preview`, "POST", { revision: data.revision, effects }, owner);
+    const { batch } = await json(`${route}/draft/apply`, "POST", { revision: data.revision, effects, token: preview.token, confirmed: true }, owner);
+    const key = `${restaurantId}:restaurant:absenceRules:${day}`;
+    const empty = { categories: {} };
+    assert.deepEqual((await Input.findById(key).lean()).values, empty);
+    assert.deepEqual((await Audit.findById(batch.id).lean()).changes[0].after.values, empty);
+    const scheduled = async () => (await json(`${route}/draft`, "GET", null, owner)).planned.absenceRules;
+    assert.deepEqual(await scheduled(), { date: day, values: empty });
+
+    await Input.collection.updateOne({ _id: key }, { $unset: { values: "" } });
+    await Audit.collection.updateOne({ _id: new mongoose.Types.ObjectId(batch.id) }, { $unset: { "changes.0.after.values": "" } });
+    assert.deepEqual(await scheduled(), { date: day, values: empty });
+    await json(`${route}/${batch.id}/restore`, "POST", { confirmed: true }, owner);
+    assert.equal(await scheduled(), undefined);
+  });
+
   await t.test("HCR stays a draft until confirmation, retains its version and preserves imported records", async (hcrTest) => {
     const newRestaurant = objectId();
     const newOwner = objectId();

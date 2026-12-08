@@ -28,8 +28,15 @@ async function destination(restaurantId, session, ownerId) {
 const target = (restaurant) => ({ id: String(restaurant._id), name: restaurant.name });
 const scope = (restaurant) => ({ restaurant: restaurant._id, employee: null, profile: null });
 
-function settings(restaurant, session) {
-  return Input.find({ ...scope(restaurant), kind: { $in: kinds } }).select("kind date values revision").sort({ date: -1, _id: 1 }).session(session).lean();
+function storedValues(kind, values) {
+  // Older saves could omit the empty object used for an explicit absence-rule disablement.
+  return kind === "absenceRules" && values === undefined ? disabledRules.absenceRules : values;
+}
+
+async function settings(restaurant, session) {
+  const records = await Input.find({ ...scope(restaurant), kind: { $in: kinds } })
+    .select("kind date values revision").sort({ date: -1, _id: 1 }).session(session).lean();
+  return records.map((item) => ({ ...item, values: storedValues(item.kind, item.values) }));
 }
 
 function currentAt(records, kind, date) {
@@ -81,7 +88,7 @@ async function exportBackup({ restaurantId, batchId }) {
   if (!batch) throw new HrConfigurationError("Import introuvable pour ce restaurant.", 404);
   const today = toLocalDateKey(new Date());
   const rules = Object.fromEntries(batch.changes.map(({ kind, previousEffective }) => {
-    const values = previousEffective ? describeValues(kind, previousEffective) : disabledRules[kind];
+    const values = previousEffective ? portableValues(kind, storedValues(kind, previousEffective.values)) : disabledRules[kind];
     const financial = kind === "rules" && values?.amount != null;
     return [kind, { status: values ? financial ? "to_confirm" : "confirmed" : "unavailable", values,
       origin: { system: "gusto", path: "Administration → Historique des imports RH", consultedOn: today },
@@ -275,9 +282,9 @@ async function restoreImport({ restaurantId, batchId, actor, ownerId, confirmed 
     for (const { id, kind, date, before, after } of batch.changes) {
       const selector = { ...scope(restaurant), _id: id, kind, date, revision: after.revision };
       const current = await Input.findOne(selector).session(session).lean();
-      if (!current || !isDeepStrictEqual(current.values, after.values)) throw stale();
+      if (!current || !isDeepStrictEqual(storedValues(kind, current.values), storedValues(kind, after.values))) throw stale();
       const result = before
-        ? await Input.updateOne(selector, { $set: { values: before.values, updatedBy: actor }, $inc: { revision: 1 } }, { session })
+        ? await Input.updateOne(selector, { $set: { values: storedValues(kind, before.values), updatedBy: actor }, $inc: { revision: 1 } }, { session })
         : await Input.deleteOne(selector, { session });
       if ((before ? result.modifiedCount : result.deletedCount) !== 1) throw stale();
     }

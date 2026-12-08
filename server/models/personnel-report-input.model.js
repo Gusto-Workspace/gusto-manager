@@ -13,7 +13,7 @@ const schema = new mongoose.Schema({
   skelloEffectiveDates: { type: mongoose.Schema.Types.Mixed },
   revision: { type: Number, required: true },
   updatedBy: { type: String, required: true },
-}, { timestamps: true });
+}, { timestamps: true, minimize: false });
 
 schema.index({ restaurant: 1, kind: 1, date: 1 });
 schema.index({ employee: 1, restaurant: 1 });

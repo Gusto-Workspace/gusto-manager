@@ -301,6 +301,36 @@ export function hrPreparedAnswers(kind, family, model) {
     visible.has(key) && !Object.hasOwn(answers, key)).map(([key, { value }]) => [key, { status: "confirmed", value, origin: "model" }]));
 }
 
+export function hrFamilyReview(kind, family, status, model) {
+  const prepared = hrPreparedAnswers(kind, family, model);
+  const modelFields = hrModelFields(kind, model);
+  const actions = hrAnswerActions(kind, family, status).filter(({ key }) =>
+    !Object.hasOwn(prepared, key) && !(kind === "clockRules" && !family.mode && key === "activation" && Object.keys(prepared).length));
+  const counts = { confirmed: 0, custom: 0 };
+  if (family.mode !== "off") {
+    for (const { key } of questionsFor(kind, family.answers || {})) {
+      const answer = family.answers?.[key];
+      if (answer?.status === "confirmed") counts[answer.origin === "model" ? "confirmed" : "custom"]++;
+    }
+  }
+  return {
+    prepared, counts,
+    actions: actions.map((action) => family.answers?.[action.key]?.status === "to_confirm" && modelFields[action.key]
+      ? { ...action, message: `${hrFieldLabels[action.key]} · proposition différée à confirmer` } : action),
+  };
+}
+
+export function hrDraftStepReady(overview, kind, editing = false) {
+  const status = overview?.statuses?.[kind]?.status;
+  return Boolean(!editing && (overview?.active[kind] || overview?.planned[kind]) ||
+    status === "confirmed" || status === "not_applicable");
+}
+
+export function hrResumeStep(overview) {
+  const unfinished = hrSteps.flatMap(([kind], index) => hrDraftStepReady(overview, kind) ? [] : [index]);
+  return unfinished.find((index) => index >= overview.step) ?? unfinished[0] ?? hrSteps.length;
+}
+
 export function hrSetupScreen(overview) {
   if (!overview.model || !overview.missingKinds.length) return null;
   if (overview.setup?.path === "simplified" && !overview.setup.convention) return "convention";
