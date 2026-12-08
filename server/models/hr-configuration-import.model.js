@@ -8,7 +8,7 @@ const schema = new mongoose.Schema({
   changes: { type: [mongoose.Schema.Types.Mixed], required: true },
   restoredBy: String,
   restoredAt: Date,
-}, { timestamps: true });
+}, { timestamps: true, minimize: false });
 
 schema.index({ restaurant: 1, createdAt: -1 });
 
