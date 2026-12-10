@@ -5,7 +5,7 @@ import { useTranslation } from "next-i18next";
 import MySpaceHeading from "./heading.my-space.component";
 import frenchPlanning from "../../../../public/locales/fr/planning.json";
 import { LeaveForm } from "../employees/days-off.employees.component";
-import { leaveDateLabel, leaveDuration, leavePeriod, leaveStatuses, requestCreationTime } from "../employees/leave-requests.utils.mjs";
+import { leaveDateLabel, leaveDuration, leavePeriod, leaveStatuses, requestCreationTime, visibleLeaveRequests } from "../employees/leave-requests.utils.mjs";
 import { ClockDialog } from "../time-clock/register-controls.time-clock.component";
 import { getAuthConfig } from "../time-clock/time-clock.utils";
 
@@ -23,11 +23,15 @@ export default function DaysOffMySpaceComponent({ employeeId, restaurantId }) {
   const { t } = useTranslation("myspace");
   const root = `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/employees/${employeeId}/leave-requests`;
   const [requests, setRequests] = useState(null);
+  const [pages, setPages] = useState(1);
   const [revision, setRevision] = useState(0);
   const [dialog, setDialog] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const person = { id: String(employeeId), name: "Vous", shifts: [] };
+  const visible = visibleLeaveRequests([...(requests || [])].sort((a, b) => requestCreationTime(b) - requestCreationTime(a)), pages);
+
+  useEffect(() => { setPages(1); }, [employeeId, restaurantId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -85,7 +89,7 @@ export default function DaysOffMySpaceComponent({ employeeId, restaurantId }) {
       {!requests && !error && <p role="status" className="text-sm text-darkBlue/65">Chargement des demandes…</p>}
       {requests && !requests.length && <p className="rounded-xl border border-darkBlue/10 bg-white p-4 text-sm text-darkBlue/70">Vous n’avez aucune demande de congé pour ce restaurant.</p>}
       {requests?.length > 0 && <ul className="divide-y divide-darkBlue/10 rounded-xl border border-darkBlue/10 bg-white">
-        {[...requests].sort((a, b) => requestCreationTime(b) - requestCreationTime(a)).map((request) => {
+        {visible.items.map((request) => {
           const recentDecision = [...(request.history || [])].reverse().find(({ action }) => action === "decision");
           return <li key={request._id} className="flex flex-wrap items-center gap-3 p-4">
             <div className="min-w-0 flex-1 text-sm">
@@ -106,6 +110,9 @@ export default function DaysOffMySpaceComponent({ employeeId, restaurantId }) {
           </li>;
         })}
       </ul>}
+      {visible.remaining > 0 && <div className="flex justify-center"><button type="button" className={button} onClick={() => setPages((value) => value + 1)}>
+        Voir plus ({visible.remaining} restante{visible.remaining > 1 ? "s" : ""})
+      </button></div>}
       {dialog?.kind === "form" && <LeaveForm entry={dialog} people={[person]} categoryLabel={categoryLabel}
         restaurantId={restaurantId} selectedEmployeeId={person.id} personal endpoint={() => root}
         onSaved={(_id, data) => {

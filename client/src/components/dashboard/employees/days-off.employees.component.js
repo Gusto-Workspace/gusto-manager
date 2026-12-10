@@ -15,7 +15,7 @@ import { isLeaveShiftRecord, parisPlanningTime } from "./planning-grid.utils.mjs
 import useAbsenceOptions from "./use-absence-options";
 import {
   conflictKey, filterLeaveRequests, leaveDateKey, leaveDateLabel, leaveDuration,
-  leaveDurations, leaveFormInterval, leavePeriod, leaveStatuses, plannedLeaveDuration, requestCreationTime,
+  leaveDurations, leaveFormInterval, leavePeriod, leaveStatuses, plannedLeaveDuration, requestCreationTime, visibleLeaveRequests,
 } from "./leave-requests.utils.mjs";
 
 const planningPath = `${directoryPath}/planning`;
@@ -301,6 +301,7 @@ export default function DaysOffEmployeesComponent() {
   const router = useRouter();
   const [filters, setFilters] = useState(blankFilters);
   const [mode, setMode] = useState("requests");
+  const [pages, setPages] = useState(1);
   const [dialog, setDialog] = useState(null);
   const [notice, setNotice] = useState("");
   const storageKey = `gusto:leave-requests:${restaurantContext.userConnected.id}:${restaurantId}`;
@@ -315,6 +316,7 @@ export default function DaysOffEmployeesComponent() {
   function filter(patch) {
     const next = { ...filters, ...patch };
     setFilters(next);
+    setPages(1);
     try { sessionStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Filters stay active in memory. */ }
   }
 
@@ -331,6 +333,7 @@ export default function DaysOffEmployeesComponent() {
   }).sort((a, b) => a.name.localeCompare(b.name, "fr"));
   const employeeId = (!router.query.restaurantId || router.query.restaurantId === restaurantId) && typeof router.query.employeeId === "string"
     ? router.query.employeeId : "";
+  useEffect(() => { setPages(1); }, [employeeId, restaurantId]);
   const selectedPerson = people.find(({ id }) => id === employeeId);
   const requested = people.flatMap((person) => person.requests.map((request) => ({ person, request })))
     .sort((a, b) => requestCreationTime(b.request) - requestCreationTime(a.request));
@@ -343,6 +346,7 @@ export default function DaysOffEmployeesComponent() {
   const filteredRequests = invalidPeriod ? [] : filterLeaveRequests(requested, filterValues);
   const records = mode === "planned" ? (invalidPeriod ? [] : filterLeaveRequests(planned, filterValues))
     : filteredRequests.filter(({ request }) => !filters.status || request.status === filters.status);
+  const visible = mode === "requests" ? visibleLeaveRequests(records, pages) : { items: records, remaining: 0 };
   const endpoint = (id, resource) => `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/employees/${id}/${resource}`;
   const dialogItem = dialog?.kind === "detail" && (dialog.planned ? planned : requested).find(({ request }) => String(request._id) === dialog.id);
   const deepLink = typeof router.query.requestId === "string" && (!router.query.restaurantId || router.query.restaurantId === restaurantId) ? router.query.requestId : "";
@@ -404,7 +408,7 @@ export default function DaysOffEmployeesComponent() {
       {notice && <p role="status" className="rounded-lg bg-[#e1f3e9] px-3 py-2 text-sm text-[#146144]">{notice}</p>}
       <nav aria-label="Vues des congés" className="flex gap-3 border-b border-darkBlue/10">
         {[["requests", "Demandes de congés"], ["planned", "Absences au planning"]].map(([key, label]) =>
-          <button key={key} type="button" aria-current={mode === key ? "page" : undefined} onClick={() => setMode(key)}
+          <button key={key} type="button" aria-current={mode === key ? "page" : undefined} onClick={() => { setMode(key); setPages(1); }}
             className={`-mb-px min-h-11 border-b-2 px-2 text-sm font-semibold ${mode === key ? "border-blue text-blue" : "border-[transparent] text-darkBlue/70"}`}>{label}</button>)}
       </nav>
       <div className="min-w-0 rounded-xl border border-darkBlue/10 bg-white">
@@ -442,7 +446,7 @@ export default function DaysOffEmployeesComponent() {
                   <th scope="col" className="whitespace-nowrap px-3 py-3" key={label}>{label}</th>)}
               </tr></thead>
               <tbody>
-                {records.map((item) => {
+                {visible.items.map((item) => {
                   const { person, request } = item;
                   const decision = [...(request.history || [])].reverse().find(({ action }) => action === "decision");
                   return <tr className="border-t border-darkBlue/10 hover:bg-lightGrey/50" key={`${person.id}:${request._id}`}>
@@ -461,6 +465,9 @@ export default function DaysOffEmployeesComponent() {
         ) : <p className="border-t border-darkBlue/10 px-4 py-9 text-center text-sm text-darkBlue/70">
           {mode === "requests" ? "Aucune demande de congé pour cette sélection." : "Aucune absence au planning pour cette sélection."}
         </p>}
+        {visible.remaining > 0 && !invalidPeriod && <div className="flex justify-center border-t border-darkBlue/10 p-3">
+          <button type="button" className={button} onClick={() => setPages((value) => value + 1)}>Voir plus ({visible.remaining} restante{visible.remaining > 1 ? "s" : ""})</button>
+        </div>}
       </div>
       {dialog?.kind === "form" && <LeaveForm entry={dialog} people={people} categoryLabel={categoryLabel} restaurantId={restaurantId}
         selectedEmployeeId={selectedPerson?.id} endpoint={endpoint} onSaved={save} onClose={closeDialog} />}
