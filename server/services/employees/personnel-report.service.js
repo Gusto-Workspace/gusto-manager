@@ -2,9 +2,10 @@ const { DateTime } = require("luxon");
 const { addDaysToDateKey, diffMinutes, getRangeBounds, isValidDateKey, toLocalDateKey } = require("./time-clock.service");
 const { buildRegisterRows, isPlannedAbsence } = require("./time-clock-register.service");
 const { indexReportInputs, updateMonthlyVariables, calculateReportMeals } = require("./personnel-report-pay.service");
-const { overtimeColumns, calculateOvertime, paidLeaveCredits } = require("./personnel-report-overtime.service");
+const { overtimeColumns, calculateOvertime, paidLeaveCredits, verifiedNightMinutes } = require("./personnel-report-overtime.service");
 const { calculateLeaveCounter, absenceFractionsByDay } = require("./personnel-report-counters.service");
-const { applyHourLedger, calculateAnnual, annualPeriod, effectiveContract, ledgerStart, ledgerEnd, contractDayPortion } = require("./personnel-report-ledgers.service");
+const { applyHourLedger, calculateAnnual, annualPeriod, effectiveContract, ledgerStart, ledgerEnd, contractDayPortion,
+  restCounters, calculateRestLedger, automaticRestEntries, holidayRestEntries, calculateDayForfait } = require("./personnel-report-ledgers.service");
 const { plannedMinutes, readWorkDetails } = require("./planning-shift.service");
 const { isFrenchPublicHoliday } = require("../excel/render-time-clock-export-workbook.service");
 const { ruleAt } = require("./personnel-report-rule-dates.service");
@@ -81,11 +82,14 @@ function absenceColumn(type) {
   return sumColumn(`absence:${type}`, absenceLabels[type] || absenceLabels.unspecified, "number");
 }
 
-function reportGroups(weeks, rules, absenceTypes, activeOvertime, counters, annual, to, sourceColumns) {
+function reportGroups(weeks, rules, absenceTypes, activeOvertime, counters, annual, to, sourceColumns, individualRestCounters, inDays, extras) {
   const appliedOvertime = overtimeColumns(activeOvertime);
   const hasOvertime = activeOvertime.some((rule) => rule.enabled);
   const usesRetainedServices = activeOvertime.some(({ planningAttribution, enabled, source }) =>
     planningAttribution || (enabled && source === "validated"));
+  const restColumns = Object.entries(restCounters).filter(([kind]) => individualRestCounters.has(kind)).flatMap(([kind, [name, unit]]) =>
+    [["opening", "Solde initial"], ["resumed", "Solde repris en période"], ["credit", "Crédités"], ["used", "Pris ou compensés"], ["adjust", "Ajustements"], ["balance", "Solde"]]
+      .map(([field, label]) => column(`rest:${kind}:${field}`, `${name} · ${label} (${unit})`, "number")));
   return [
     { id: "contract", label: "Données Contractuelles", summary: column("contractType", "Type de contrat"), columns: [
       column("payrollCode", "Matricule de paie"), column("contractType", "Type de Contrat"), column("post", "Intitulé du poste"),
@@ -94,7 +98,10 @@ function reportGroups(weeks, rules, absenceTypes, activeOvertime, counters, annu
     ] },
     { id: "salary", label: "Données Salariales", summary: column("monthlyHours", "Volume mensuel", "hours"), columns: [
       column("monthlyHours", "Volume Horaire Mensuel (h)", "hours"),
-      column("hourlyRate", "Taux Horaire Brut Moyen (€)", "number"), column("grossSalary", "Salaire Mensuel Brut (€)", "number"),
+      column("hourlyRate", "Taux horaire brut renseigné (€)", "number", {
+        hint: "Taux de base saisi dans Gusto. Un ancien import peut contenir un taux moyen. Gusto ne calcule pas de moyenne pour cette colonne.",
+      }),
+      column("grossSalary", "Salaire Mensuel Brut (€)", "number"),
     ] },
     { id: "time", label: "Planning et heures retenues", summary: counters
       ? column("counterEnd", "Compteur fin de période", "minutes", { edit: "hoursEntry" })
@@ -146,6 +153,17 @@ function reportGroups(weeks, rules, absenceTypes, activeOvertime, counters, annu
       column("scheduled", "Congés planifiés", "number"), column("leaveAvailable", "Jours disponibles", "number"),
     ] },
     ...(sourceColumns.length ? [{ id: "skello", label: "Historique importé · Skello", summary: sourceColumns[0], columns: sourceColumns }] : []),
+    ...(restColumns.length ? [{ id: "rest", label: "Droits individuels saisis",
+      summary: restColumns.find(({ key }) => key.endsWith(":balance")), columns: restColumns }] : []),
+    ...(inDays ? [{ id: "dayForfait", label: "Forfait en jours", summary: column("dayForfaitRemaining", "Jours restant au forfait", "number"), columns: [
+      column("dayForfaitStart", "Début du forfait", "date"), column("dayForfaitEnd", "Fin du forfait", "date"),
+      column("dayForfaitTarget", "Jours prévus au forfait (j)", "number"), column("dayForfaitWorked", "Jours travaillés déclarés (j)", "number"),
+      column("dayForfaitAbsent", "Jours d’absence déclarés (j)", "number"), column("dayForfaitRest", "Jours de repos déclarés (j)", "number"),
+      column("dayForfaitCycleWorked", "Jours travaillés sur le cycle (j)", "number"), column("dayForfaitRemaining", "Jours restant au forfait (j)", "number"),
+    ] }] : []),
+    ...(extras ? [{ id: "extra", label: "Vacations", summary: column("extraEngagements", "Vacations enregistrées", "number"), columns: [
+      column("extraEngagements", "Vacations enregistrées", "number"), column("extraLeaveIndemnity", "Indemnité de congés HCR (€)", "number"),
+    ] }] : []),
     ...(annual ? [{ id: "annual", label: "Annualisation", summary: column("annualRemaining", "Heures restant à réaliser", "minutes"), columns: [
       column("annualTarget", "Objectif annuel", "minutes"), column("annualPlanned", "Total planifié sur le cycle", "minutes"),
       column("annualWorked", "Réalisé", "minutes"), column("annualRemaining", "Heures restant à réaliser", "minutes"),
@@ -269,7 +287,7 @@ function reportTardiness(days, workById, records, batch) {
   return [...matched.values()];
 }
 
-function prepareAbsencePayroll(absences, rules, amendments, hours, overtime, leaveCredits) {
+function prepareAbsencePayroll(absences, rules, amendments, hours, overtime, leaveCredits, dayForfait = () => false) {
   const absenceMeals = new Map();
   const allocatedLeave = new Set();
   const detail = absences.flatMap((absence) => {
@@ -281,7 +299,7 @@ function prepareAbsencePayroll(absences, rules, amendments, hours, overtime, lea
       const segment = segments.at(-1);
       segment.endDate = date;
       if (rule?.meal) absenceMeals.set(date, Math.max(rule.meal, absenceMeals.get(date) || 0));
-      if (payer === "neutral") continue;
+      if (payer === "neutral" || dayForfait(date)) continue;
       const day = DateTime.fromISO(date, { zone: ZONE });
       const week = day.startOf("week").toISODate();
       const timing = overtime.find((record) => record.date <= week)?.values;
@@ -493,8 +511,9 @@ function sourceTotals(history, from, to, columns) {
     values["skello:weeklyHours"] = contract.weeklyHours;
     columns.set("skello:weeklyHours", column("skello:weeklyHours", "Volume horaire hebdomadaire · Skello", "hours"));
   }
-  const average = latest?.averageHourlyRate ??
-    (!latest?.baseHourlyRateExplicit && contract?.hourlyRate > 0 ? contract.hourlyRate : null);
+  const exact = summaries.find(({ period }) => period.from === from && period.to === to)?.summary;
+  const average = exact?.averageHourlyRate ??
+    (!exact?.baseHourlyRateExplicit && exact?.contract?.hourlyRate > 0 ? exact.contract.hourlyRate : null);
   if (average != null) {
     values["skello:averageHourlyRate"] = average;
     columns.set("skello:averageHourlyRate", column("skello:averageHourlyRate", "Taux horaire brut moyen (€) · Skello", "number"));
@@ -541,6 +560,8 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
     return start && start <= week.from;
   });
   const annualActive = inputs.some((item) => item.kind === "annual" && item.values.target && item.date <= to && annualPeriod(item).end >= from);
+  const dayForfaitActive = inputs.some((item) => item.kind === "dayForfait" && item.date <= to && item.values.end >= from);
+  const extraActive = inputs.some((item) => item.kind === "extraEngagement" && item.date <= to && item.values.end >= from);
   const calculationWeeks = listWeeks(ledgerStart(filters, inputs), ledgerEnd(filters, inputs));
   const overtimeBounds = getRangeBounds(calculationWeeks[0].from, calculationWeeks.at(-1).to);
   const weekByDate = new Map();
@@ -569,11 +590,17 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
     (!filters.search || normalizeSearch(`${employee.firstname} ${employee.lastname} ${employee.lastname} ${employee.firstname} ${employee.post} ${sources.get(employee.id)?.profile.employment?.payrollCode || ""}`).includes(filters.search)));
   const encountered = new Set(standardAbsenceTypes);
   const sourceColumns = new Map();
+  const individualRestCounters = new Set();
   const rows = selected.map(({ employee, days: nativeDays, former }) => {
     const source = sources.get(employee.id);
     const profile = source?.profile || {};
     const employment = profile.employment || {};
     const payrollInput = profiles.get(String(profile._id));
+    const dayPeriods = payrollInput?.dayForfait || [];
+    const dayForfait = (date) => dayPeriods.some((item) => item.date <= date && date <= item.values.end);
+    const visibleDayPeriods = dayPeriods.filter((item) => item.date <= to && item.values.end >= from);
+    const visibleDayCycle = visibleDayPeriods.length === 1 ? visibleDayPeriods[0] : null;
+    const daysOnly = visibleDayCycle && visibleDayCycle.date <= from && visibleDayCycle.values.end >= to;
     const imported = projectSkelloHistory(payrollInput?.historicalWork, profile, nativeDays);
     const registerDays = imported.days;
     const days = registerDays.filter((day) => day.date >= from && day.date <= to);
@@ -611,8 +638,8 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
       payrollCode: employment.payrollCode || null, contractType: employment.contractType || sourceContract.type || null,
       contractStart: typeof start === "string" && isValidDateKey(start) ? start : start ? toLocalDateKey(start) : null,
       ...contract,
-      weeklyHours: effectiveContract(amendments, baseWeekly, to) || null,
-      monthlyHours: employment.contractualUnit === "month" && employment.contractualValue > 0
+      weeklyHours: daysOnly ? null : effectiveContract(amendments, baseWeekly, to) || null,
+      monthlyHours: daysOnly ? null : employment.contractualUnit === "month" && employment.contractualValue > 0
         ? employment.contractualValue : contract.monthlyContractHours ?? null,
       absenceCount: absences.length, absenceDays: sumKnown(absences.map((entry) => entry.days)),
       absenceMinutes: sumKnown(absences.map((entry) => entry.minutes)),
@@ -626,11 +653,11 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
       for (const week of calculationWeeks) {
         const rule = overtime.find(({ date }) => date <= week.from)?.values;
         for (const [date, credit] of paidLeaveCredits(week, fullWeekAbsences, rule, contractDates, reportHoliday)) {
-          leaveCredits.set(date, credit);
+          if (!dayForfait(date)) leaveCredits.set(date, credit);
         }
       }
     }
-    const { absenceMeals, detail: absenceDetails } = prepareAbsencePayroll(absences, absenceRules, amendments, baseWeekly, overtime, leaveCredits);
+    const { absenceMeals, detail: absenceDetails } = prepareAbsencePayroll(absences, absenceRules, amendments, baseWeekly, overtime, leaveCredits, dayForfait);
     const reportDay = (day) => ({ ...day, shifts: [...day.shifts, ...(historical.get(day.date)?.services || [])] });
     const mealDay = (day) => {
       const prepared = reportDay(day);
@@ -698,15 +725,44 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
       addDelta(hours, hours.provisional);
     }
     const weeklyMinutes = values.weeklyHours == null ? 0 : Math.round(values.weeklyHours * 60);
-    const activeAnnual = (payrollInput?.annual || []).filter((item) => item.values.target).map(annualPeriod)
-      .find((item) => item.from <= to && item.end >= from);
-    const trackHours = (counterActive && employment.contractType?.toLowerCase() !== "extra") || Boolean(activeAnnual);
+    const isExtra = values.contractType?.trim().toLowerCase() === "extra";
+    const engagements = payrollInput?.extraEngagement || [];
+    const hasExtra = (first, last) => engagements.some(({ date, values: item }) => date <= last && item.end >= first);
+    const contractRates = [];
+    if (!isExtra && amendments.some(({ date, values: item }) => item.hourlyRate != null &&
+      date <= to && (!item.until || item.until >= from))) {
+      for (const { date } of days) {
+        if ((values.contractStart && date < values.contractStart) || (values.contractEnd && date > values.contractEnd) || hasExtra(date, date)) continue;
+        const hourlyRate = effectiveContract(amendments, contract.hourlyRate ?? null, date, "hourlyRate");
+        const previous = contractRates.at(-1);
+        if (previous?.hourlyRate === hourlyRate && addDaysToDateKey(previous.to, 1) === date) previous.to = date;
+        else contractRates.push({ from: date, to: date, hourlyRate });
+      }
+      const distinct = new Set(contractRates.map(({ hourlyRate }) => hourlyRate));
+      values.hourlyRate = distinct.size === 1 ? contractRates[0].hourlyRate : null;
+    }
+    const extraEngagements = engagements.filter(({ date, values: item }) => date <= to && item.end >= from)
+      .sort((a, b) => a.date.localeCompare(b.date)).map(({ date, values: item }) => ({ date, ...item,
+        leaveIndemnity: item.hcr && item.gross != null && item.end <= to && item.end <= asOf
+          ? Math.round(Math.round(item.gross * 100) / 10) / 100 : null,
+      }));
+    if (extraEngagements.length) {
+      const ended = extraEngagements.filter(({ end }) => end <= to);
+      values.extraEngagements = extraEngagements.length;
+      values.extraLeaveIndemnity = ended.length && ended.every(({ leaveIndemnity }) => leaveIndemnity !== null)
+        ? ended.reduce((sum, { leaveIndemnity }) => sum + Math.round(leaveIndemnity * 100), 0) / 100 : null;
+    }
+    const annualPeriods = isExtra ? [] : (payrollInput?.annual || []).filter((item) => item.values.target).map(annualPeriod)
+      .filter((item) => item.from <= to && item.end >= from);
+    const trackHours = !daysOnly && ((counterActive && !isExtra) || annualPeriods.length > 0);
     const overtimeResult = calculateOvertime({ days: registerDays.map((day) => ({ ...day,
       sourceWork: day.sourceServices?.map(skelloTimings).filter(({ timings }) => timings.workedMinutes != null),
     })),
       absences: useOvertime || trackHours ? fullWeekAbsences : [],
       shifts: reportWork, weeks: trackHours ? calculationWeeks : weeks, rules: overtime, contractMinutes: Math.round(baseWeekly * 60),
-      contractStart: values.contractStart, contractEnd: values.contractEnd, observedContractFrom, amendments, trackHours: true, activeAnnual,
+      contractStart: values.contractStart, contractEnd: values.contractEnd, observedContractFrom, amendments, trackHours: true, annualPeriods,
+      requiresEngagementReview: (week) => isExtra || hasExtra(week.from, week.to),
+      dayForfait,
       from, to, isHoliday: reportHoliday, leaveCredits });
     Object.assign(values, overtimeResult.values);
     const missingPremiumCoverage = useOvertime && days.some((day) => {
@@ -720,11 +776,11 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
       }
     }
     const workedWeeks = new Map(overtimeResult.weekData.map((week) => [week.key, week]));
-    const ledger = trackHours && counterActive && employment.contractType?.toLowerCase() !== "extra"
+    const ledger = trackHours && counterActive && !isExtra
       ? applyHourLedger({ versions: hoursRules, entries: payrollInput?.hoursEntry || [], weekData: overtimeResult.weekData,
         first: weeks[0], to, asOf }) : {};
     const { weekBalances, ...counter } = ledger;
-    Object.assign(values, counter, calculateAnnual(activeAnnual, overtimeResult.weekData, to, asOf));
+    Object.assign(values, counter, calculateAnnual(annualPeriods.length === 1 ? annualPeriods[0] : null, overtimeResult.weekData, to, asOf));
     const effectiveDays = new Map(overtimeResult.weekData.flatMap((week) => week.days.map((day) => [day.date, day])));
     const retainedServices = (day) => {
       if (day.payroll.some((item) => item.payrollOverlap)) return [];
@@ -785,7 +841,7 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
         exceptional, periodBands, ...(worked?.breakdown && { breakdown: worked.breakdown }),
         counterVariation: weekBalances?.[week.key] ?? null,
       });
-      if (week.to <= to) {
+      if (week.to <= to && !worked?.dayForfaitWeek) {
         const plannedWeek = fullWeekPlanned.get(week.key) ?? 0;
         const history = historicalWeekMinutes.get(week.key) ?? 0;
         const timedSickness = worked?.days.reduce((sum, day) => sum + day.timedSickness, 0) ?? 0;
@@ -812,11 +868,11 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
     }
     const counterFrom = calculationWeeks[0].from;
     const leaveResult = calculateLeaveCounter({
-      versions: leaveRules, snapshots: payrollInput?.leave, contractStart: values.contractStart, contractEnd: values.contractEnd,
+      versions: isExtra ? [] : leaveRules, snapshots: payrollInput?.leave, contractStart: values.contractStart, contractEnd: values.contractEnd,
       reportEnd: to, asOf, absences: counterFrom && counterFrom <= to
         ? collectAbsences(reportProfile, workById, [], getRangeBounds(counterFrom, to)) : [],
       shifts: [...reportProfile.shifts, ...[...imported.daily.values()].flat().filter(({ planned }) => planned)],
-      contractMinutes: weeklyMinutes, isHoliday: reportHoliday,
+      contractMinutes: weeklyMinutes, isHoliday: reportHoliday, isExtraDay: (date) => hasExtra(date, date),
       validatedWorkDays: registerDays.filter((day) => day.payroll.some((item) =>
         item.validated && !item.absent && !item.payrollOverlap && item.timings.workedMinutes > 0)).map(({ date }) => date),
     });
@@ -825,19 +881,74 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
       ...Object.fromEntries(Object.entries(sourceLeave).filter(([, value]) => value != null)) } : leaveResult.balance;
     const leaveStatus = sourceLeave ? "skello" : leaveResult.status;
     Object.assign(values, leaveBalance);
+    const declaredDays = calculateDayForfait(visibleDayCycle, payrollInput?.dayEntry || [], from, to, asOf);
+    Object.assign(values, declaredDays.values);
+    const restRules = payrollInput?.restRule || [];
+    const manualRest = payrollInput?.restEntry || [];
+    const registerByDate = restRules.some(({ values: rule }) => rule.nightMode === "hcrHourly")
+      ? new Map(registerDays.map((day) => [day.date, day])) : null;
+    const settledShiftIds = new Set(registerByDate ? registerDays.flatMap((day) => day.sessions.filter((item) =>
+      item.review && item.shiftId).map((item) => item.shiftId)) : []);
+    const naturalRest = automaticRestEntries(restRules, {
+      contractStart: values.contractStart, contractEnd: values.contractEnd, to, asOf,
+      manual: manualRest, hasExtra,
+      fullTimeYear: (first, last) => values.contractStart && values.contractStart <= first &&
+        (!values.contractEnd || values.contractEnd >= last) && baseWeekly >= 35 &&
+        !dayPeriods.some(({ date, values: cycle }) => date <= last && cycle.end >= first) &&
+        !amendments.some(({ date, values: item }) => date <= last && (!item.until || item.until >= first) &&
+          item.weeklyHours != null && item.weeklyHours < 35),
+      nightByDate: (date) => {
+        const day = registerByDate?.get(date);
+        return day ? verifiedNightMinutes(day, settledShiftIds) : 0;
+      },
+    });
+    const rttUse = [];
+    if (restRules.some(({ values: rule }) => rule.useRttAbsences)) {
+      const manualUsageDates = new Set(manualRest.filter(({ values: item }) => item.entries?.some((entry) =>
+        entry.counter === "rttDays" && entry.operation === "used")).map(({ date }) => date));
+      const fractions = absenceFractionsByDay(fullWeekAbsences.filter(({ type }) => type === "rtt"), { weekdays: allWeekdays }, reportHoliday,
+        DateTime.fromISO(counterFrom, { zone: ZONE }), DateTime.fromISO([to, asOf].sort()[0], { zone: ZONE }), 0);
+      for (const [date, byType] of fractions) {
+        if (!hasExtra(date, date) && !manualUsageDates.has(date) && ruleAt(restRules, date)?.values.useRttAbsences) {
+          rttUse.push({ date, values: { entries: [{ counter: "rttDays", operation: "used", quantity: byType.get("rtt") }] } });
+        }
+      }
+    }
+    const rest = calculateRestLedger([...naturalRest, ...rttUse, ...holidayRestEntries(payrollInput?.holidayRight || []), ...manualRest], from, to, asOf);
+    for (const [kind, amounts] of rest) {
+      individualRestCounters.add(kind);
+      for (const [field, amount] of Object.entries(amounts)) values[`rest:${kind}:${field}`] = amount === null ? null : amount / 100;
+    }
     const detailDays = detail ? days.map(reportDay).filter((day) => day.sourceServices?.length ||
       day.shifts.some((shift) => !shift.absence) || day.sessions.length || day.payroll.length || retainedServices(day)?.length) : [];
     const overlaps = values.payrollOverlap ? registerDays.flatMap((day) => day.payroll.filter((item) => item.payrollOverlap)
       .map((item) => ({ employeeId: employee.id, date: day.date, sessionId: item.id, ...(item.shiftId && { shiftId: item.shiftId }),
         startsAt: item.clockInAt, endsAt: item.clockOutAt }))) : [];
     const notes = [];
+    if (!Object.hasOwn(values, "skello:averageHourlyRate") && !daysOnly) {
+      notes.push({ section: "contract", message: "Taux horaire brut moyen de la période à valider." });
+    }
     if (values.counterEnd != null && (weeks.at(-1).to > to || weeks.at(-1).to >= asOf)) {
       notes.push({ section: "counters", message: "Le solde d’heures inclut les semaines terminées et les mouvements saisis à la date du rapport." });
     }
-    if (!values.contractStart && Object.values(weekStatus).some(({ missingContractStart }) => missingContractStart)) {
+    if (annualPeriods.length > 1) {
+      notes.push({ section: "counters", message: "La période couvre plusieurs cycles d’annualisation. Consultez chaque cycle séparément pour obtenir son solde." });
+    }
+    if (overtimeResult.weekData.some(({ from: start, to: end, annualBoundary }) => annualBoundary && start <= to && end >= from)) {
+      notes.push({ section: "rules", message: "Une semaine chevauche des régimes d’annualisation. Ses majorations hebdomadaires restent à vérifier." });
+    }
+    if (!daysOnly && !values.contractStart && Object.values(weekStatus).some(({ missingContractStart }) => missingContractStart)) {
       notes.push({ section: "contract", message: "Date de début du contrat à renseigner" });
     }
-    if (values.weeklyHours == null && employment.contractualUnit !== "month") {
+    if (isExtra || extraEngagements.length) {
+      notes.push({ section: "contract", message: "Extra : vérifier les vacations, les majorations hebdomadaires et l’indemnité de congés par engagement." });
+    } else if (visibleDayPeriods.length) {
+      notes.push({ section: "contract", message: visibleDayPeriods.length > 1 ? "Le rapport couvre plusieurs forfaits en jours. Consultez chaque période séparément."
+        : "Forfait en jours : le suivi repose sur les journées et demi-journées déclarées. Les durées observées restent visibles." });
+      if (values.dayForfaitRemaining < 0) {
+        notes.push({ section: "contract", message: "Le nombre de jours travaillés dépasse le forfait saisi. Vérifiez le dépassement et sa régularisation." });
+      }
+    } else if (values.weeklyHours == null && employment.contractualUnit !== "month") {
       notes.push({ section: "contract", message: "Volume hebdomadaire du contrat à renseigner" });
     }
     if (overlaps.length) notes.push({ section: "clock", date: overlaps[0].date, sessionId: overlaps[0].sessionId,
@@ -861,16 +972,20 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
         : leaveStatus === "missingContract" ? "Date de début du contrat requise pour le solde de congés."
           : "Durée d’absence requise pour calculer le solde de congés." });
     }
+    if ([...rest.values()].some(({ balance }) => balance === null)) {
+      notes.push({ section: "counters", message: "Vérifiez les soldes d’ouverture et les données de prise ou de pointage nécessaires au calcul des droits." });
+    }
     return { employee, former, provisional, values, weeklyHours, weekStatus, absencesByType, mealDays, leaveBalance, leaveStatus, notes,
       ...(overlaps.length && { overlaps }),
       ...(detail && { establishment: employment.primaryEstablishment, tardiness,
         days: detailDays.map((day) => ({ ...day, shifts: day.shifts.filter((shift) => !shift.absence),
           premium: overtimeResult.daily.get(day.date),
           effective: retainedServices(day),
-          volume: effectiveContract(amendments, baseWeekly, day.date) || null })),
-        absences: absenceDetails, amendments: amendments.filter(({ date }) => date >= from && date <= to)
+          volume: dayForfait(day.date) ? null : effectiveContract(amendments, baseWeekly, day.date) || null })),
+        absences: absenceDetails, declaredDays: declaredDays.days, extraEngagements, contractRates,
+        amendments: amendments.filter(({ date, values: item }) => item.weeklyHours != null && date >= from && date <= to)
           .map((item) => ({ ...item.values, date: item.date, delta: item.values.weeklyHours -
-            effectiveContract(amendments, baseWeekly, addDaysToDateKey(item.date, -1)) })).filter(({ weeklyHours }) => weeklyHours != null) }) };
+            effectiveContract(amendments, baseWeekly, addDaysToDateKey(item.date, -1)) })) }) };
   });
   const absenceTypes = [...encountered].sort((first, second) => (absenceLabels[first] || first).localeCompare(absenceLabels[second] || second, "fr"));
   for (const row of rows) {
@@ -881,7 +996,7 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
   const previousRule = rules.find(({ date }) => date < from);
   const activeMealRules = previousRule && !availableRules.some(({ date }) => date === from) ? [...availableRules, previousRule] : availableRules;
   const groups = reportGroups(weeks, activeMealRules,
-    absenceTypes, activeOvertime, counterActive, annualActive, to, [...sourceColumns.values()]);
+    absenceTypes, activeOvertime, counterActive, annualActive, to, [...sourceColumns.values()], individualRestCounters, dayForfaitActive, extraActive);
   const absenceDetailColumns = [...absenceColumns, ...absenceTypes.map(absenceColumn)];
   const counted = [...groups.flatMap(({ columns }) => columns), ...hoursColumns, ...absenceDetailColumns];
   const totals = Object.fromEntries(counted.filter(({ total }) => total)

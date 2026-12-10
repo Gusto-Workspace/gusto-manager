@@ -24,6 +24,7 @@ import {
   normalizeShiftTime,
   SHIFT_TIME_OPTIONS,
   shiftWeekday,
+  suggestedPlanningBreak,
   MAX_SHIFT_BLOCKS,
 } from "./shift-editor.utils.mjs";
 import ShiftFiles from "./shift-files.employees.component";
@@ -187,8 +188,9 @@ function ShiftTimeField({ label, value, onChange, showOptions, invalid }) {
   );
 }
 
-function WorkShiftBlock({ block, range, error, index, multiple, onChange, onRemove, openingHours, postsId, label, locale }) {
+function WorkShiftBlock({ block, range, error, index, multiple, onChange, onRemove, openingHours, postsId, label, locale, pausePolicy }) {
   const meal = range.error ? null : getShiftMealMeta({ start: range.start, end: range.end, openingHours });
+  const pause = suggestedPlanningBreak(range, block.breakMinutes, pausePolicy);
   const [explicitEnd, setExplicitEnd] = useState(Boolean(block.endDate));
   const showEnd = explicitEnd || Boolean(block.endDate);
   return (
@@ -221,6 +223,8 @@ function WorkShiftBlock({ block, range, error, index, multiple, onChange, onRemo
           </output>
         </div>
       </div>
+      {pause !== null && <button type="button" className={styles.textButton}
+        onClick={() => onChange({ breakMinutes: String(pause) })}>{label("applySuggestedBreak", { minutes: pause })}</button>}
       <div className={styles.duration}>
         {range.endsAnotherDay && <small>{label("endsOn", { date: new Intl.DateTimeFormat(locale, {
           timeZone: PLANNING_TIME_ZONE, weekday: "short", day: "numeric", month: "short",
@@ -356,6 +360,22 @@ export default function ShiftEditor({
   const [meal, setMeal] = useState(null);
   const [mealDraft, setMealDraft] = useState(null);
   const [mealError, setMealError] = useState(false);
+  const [pauseSuggestion, setPauseSuggestion] = useState(null);
+  const pauseRestaurant = !draft.isLeave && !isEditing ? draft.restaurantId : null;
+  const pauseDate = draft.date;
+  const pauseKey = `${pauseRestaurant}:${pauseDate}`;
+  useEffect(() => {
+    if (!pauseRestaurant || !pauseDate) return;
+    const controller = new AbortController();
+    axios.get(`${process.env.NEXT_PUBLIC_API_URL}/restaurants/${pauseRestaurant}/employees/planning/pause-suggestion`,
+      { signal: controller.signal, params: { date: pauseDate } }).then(({ data }) => {
+      if (!controller.signal.aborted) setPauseSuggestion({ key: pauseKey, value: data.plannedPause });
+    }).catch(() => {
+      if (!controller.signal.aborted) setPauseSuggestion(null);
+    });
+    return () => controller.abort();
+  }, [pauseRestaurant, pauseDate, pauseKey]);
+  const pausePolicy = pauseSuggestion?.key === pauseKey ? pauseSuggestion.value : null;
   const mealUrl = isEditing && !draft.isLeave && !draft.leaveRequestId && +draft.originalEnd <= Date.now() &&
     `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${draft.restaurantId}/employees/planning/meal-proposal`;
   useEffect(() => {
@@ -632,11 +652,11 @@ export default function ShiftEditor({
                 <datalist id={`${id}-posts`}>{posts.map((post) => <option key={post} value={post} />)}</datalist>
                 <WorkShiftBlock key={draft.key ?? "first"} block={draft} range={range} error={batch?.blockErrors[0] || (isEditing ? validation : null)}
                   index={0} onChange={onChange} onRemove={multiple ? onRemoveFirstBlock : undefined}
-                  postsId={`${id}-posts`} {...{ multiple, openingHours, label, locale }} />
+                  postsId={`${id}-posts`} {...{ multiple, openingHours, label, locale, pausePolicy }} />
                 {extra.map((block, index) => <WorkShiftBlock key={block.key} block={{ ...block, date: draft.date }}
                   range={batch.ranges[index + 1]} error={batch.blockErrors[index + 1]} index={index + 1}
                   onChange={(patch) => onExtraChange(block.key, patch)} onRemove={() => onRemoveBlock(block.key)}
-                  postsId={`${id}-posts`} {...{ multiple, openingHours, label, locale }} />)}
+                  postsId={`${id}-posts`} {...{ multiple, openingHours, label, locale, pausePolicy }} />)}
                 {isEditing ? (
                   <>
                     {draft.seriesId && <p className={styles.series}>{label("seriesOccurrence")}</p>}

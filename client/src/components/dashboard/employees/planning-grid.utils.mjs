@@ -201,6 +201,17 @@ export function layOutPlanningDay(segments, day, endExclusive) {
   });
 }
 
+export function estimatePlanningCost(rows, targets) {
+  let cost = 0;
+  for (const { employee, startedMinutes } of rows) {
+    if (!startedMinutes) continue;
+    const hourlyCost = targets?.[String(employee._id)]?.hourlyCost;
+    if (!Number.isFinite(hourlyCost)) return null;
+    cost += startedMinutes * hourlyCost / 60;
+  }
+  return Math.round((cost + Number.EPSILON) * 100) / 100;
+}
+
 export function buildPlanningGrid(employees, period, groupBy, noPost) {
   const { startInstant: start, endInstant: endExclusive, days, dayInstants } = period;
   const dailyMinutes = days.map(() => 0);
@@ -218,7 +229,7 @@ export function buildPlanningGrid(employees, period, groupBy, noPost) {
     const getRow = (position) => {
       const groupLabel = byPost ? position || noPost : "";
       if (!employeeRows.has(groupLabel)) {
-        employeeRows.set(groupLabel, { employee, position, minutes: 0, cells: days.map(() => []) });
+        employeeRows.set(groupLabel, { employee, position, minutes: 0, startedMinutes: 0, cells: days.map(() => []) });
       }
       return employeeRows.get(groupLabel);
     };
@@ -275,7 +286,10 @@ export function buildPlanningGrid(employees, period, groupBy, noPost) {
         row.minutes += minutes;
         const dayIndex = dayByKey.get(parisPlanningDateKey(shiftStart));
         if (dayIndex == null) carriedMinutes += minutes;
-        else dailyMinutes[dayIndex] += minutes;
+        else {
+          dailyMinutes[dayIndex] += minutes;
+          row.startedMinutes += minutes;
+        }
       }
 
       for (let index = 0; index < days.length; index += 1) {

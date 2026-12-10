@@ -99,7 +99,7 @@ function rollBuckets(bucket, preserveCarry) {
 }
 
 function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values: rules }] : [], snapshots, contractStart, contractEnd, reportEnd, asOf, absences, shifts,
-  validatedWorkDays = [], contractMinutes, isHoliday }) {
+  validatedWorkDays = [], contractMinutes, isHoliday, isExtraDay = () => false }) {
   const reportDate = civil(reportEnd);
   const cutoff = contractEnd && contractEnd < reportEnd ? civil(contractEnd) : reportDate;
   const accruedUntil = cutoff.toISODate() > asOf ? civil(asOf) : cutoff;
@@ -145,7 +145,7 @@ function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values:
   const cycleRule = ruleAt(versions, from.toISODate()) || current;
   let cycle = referenceStart(baseline ? initial : from, cycleRule.values.referenceMonth).toISODate();
   const acquiredThrough = accruedUntil.toISODate();
-  const activeMonths = new Set([...work].filter((date) => date && date >= from.toISODate() && date <= acquiredThrough)
+  const activeMonths = new Set([...work].filter((date) => date && date >= from.toISODate() && date <= acquiredThrough && !isExtraDay(date))
     .map((date) => date.slice(0, 7)));
 
   let scheduled = 0;
@@ -168,7 +168,7 @@ function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values:
     for (let day = month; day <= monthEnd; day = day.plus({ days: 1 })) {
       if (isExcludedDay(day, rules, isHoliday)) continue;
       monthDays++;
-      if (day >= from && day <= cutoff) eligibleDates.push(day.toISODate());
+      if (day >= from && day <= cutoff && !isExtraDay(day.toISODate())) eligibleDates.push(day.toISODate());
     }
     const hasActivity = eligibleDates.some((date) => date <= acquiredThrough && (work.has(date) ||
       [...(absenceDays.get(date)?.keys() || [])].some((type) => allowed.has(type) || type === "sick_leave"))) ||
@@ -177,7 +177,8 @@ function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values:
     for (const date of eligibleDates) {
       const dayAbsences = absenceDays.get(date) || new Map();
       if (dayAbsences.get("paid_leave") === null ||
-          (date <= acquiredThrough && [...dayAbsences].some(([type, fraction]) => fraction === null && !allowed.has(type)))) incomplete = true;
+          (date <= acquiredThrough && [...dayAbsences].some(([type, fraction]) =>
+            fraction === null && (type === "sick_leave" || !allowed.has(type))))) incomplete = true;
       if (hasActivity && date <= acquiredThrough) {
         const sick = dayAbsences.get("sick_leave") ?? 0;
         const blocked = Math.max(0, ...[...dayAbsences].filter(([type]) => type !== "sick_leave" && type !== "weekly_rest" && !allowed.has(type))

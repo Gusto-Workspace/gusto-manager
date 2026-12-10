@@ -2,6 +2,7 @@ const { DateTime } = require("luxon");
 const { ABSENCE_TYPES } = require("./planning-absence.service");
 const { isValidDateKey } = require("./time-clock.service");
 const { ruleAt } = require("./personnel-report-rule-dates.service");
+const { isFrenchPublicHoliday } = require("../excel/render-time-clock-export-workbook.service");
 
 const ZONE = "Europe/Paris";
 const civil = (value) => DateTime.fromISO(value, { zone: ZONE });
@@ -9,6 +10,14 @@ const amount = (value, min, max) => Number.isFinite(value) && value >= min && va
 const minutes = (hours) => Math.round(hours * 60);
 const defaultAbsenceTypes = [...ABSENCE_TYPES, "unspecified", "reported"];
 const payers = ["employer", "thirdParty", "unpaid", "neutral"];
+const restCounters = {
+  rttDays: ["RTT", "j"],
+  rttHours: ["RTT", "h"],
+  nightHours: ["Repos de nuit", "h"],
+  nightDays: ["Repos de nuit", "j"],
+  holidayDays: ["Jours fériés garantis", "j"],
+};
+const forfaitRestTypes = { weekly: "Repos hebdomadaire", holiday: "Jour férié", rtt: "Repos du forfait", other: "Autre repos" };
 
 function validateLedgerInput(kind, values, date) {
   if (kind === "absenceRules") {
@@ -25,11 +34,14 @@ function validateLedgerInput(kind, values, date) {
     }])) };
   }
   if (kind === "amendment") {
-    if (values.weeklyHours === null) return { weeklyHours: null };
-    const { weeklyHours, until = null, label = null } = values;
-    if (!amount(weeklyHours, 0.01, 168) || (until !== null && (!isValidDateKey(until) || until < date)) ||
+    const { weeklyHours = null, hourlyRate = null, until = null, label = null } = values;
+    if (weeklyHours === null && hourlyRate === null) return { weeklyHours: null };
+    if ((weeklyHours !== null && !amount(weeklyHours, 0.01, 168)) ||
+        (hourlyRate !== null && (!amount(hourlyRate, 0.01, 1_000_000) ||
+          Math.abs(hourlyRate * 100 - Math.round(hourlyRate * 100)) > 1e-8)) ||
+        (until !== null && (!isValidDateKey(until) || until < date)) ||
         (label !== null && (typeof label !== "string" || label.length > 120))) return null;
-    return { weeklyHours, until, label: label?.trim() || null };
+    return { weeklyHours, ...(hourlyRate !== null && { hourlyRate }), until, label: label?.trim() || null };
   }
   if (kind === "hoursRules") {
     const { start = null, enhanced = false } = values;
@@ -43,6 +55,37 @@ function validateLedgerInput(kind, values, date) {
       (title !== null && (typeof title !== "string" || title.length > 120))) return null;
     return { operation, hours, title: title?.trim() || null };
   }
+  if (kind === "restEntry") {
+    const { counter, operation, quantity, title } = values;
+    if (typeof counter !== "string" || !Object.hasOwn(restCounters, counter) || !["opening", "credit", "used", "adjust"].includes(operation) ||
+        !amount(quantity, operation === "adjust" ? -5000 : operation === "opening" ? 0 : 0.01, 5000) ||
+        Math.abs(quantity * 100 - Math.round(quantity * 100)) > 1e-8 ||
+        typeof title !== "string" || !title.trim() || title.length > 120 || /\p{Cc}/u.test(title)) return null;
+    return { counter, operation, quantity, title: title.trim() };
+  }
+  if (kind === "restRule") {
+    const { rttDays = null, rttHours = null, nightMode = null, useRttAbsences = false } = values;
+    if (rttDays !== null && rttHours !== null || ![null, "hcrHourly", "hcrAnnual"].includes(nightMode) ||
+        typeof useRttAbsences !== "boolean" || (useRttAbsences && rttDays === null) ||
+        [rttDays, rttHours].some((value) => value !== null && (!amount(value, 0.01, 100) ||
+          Math.abs(value * 100 - Math.round(value * 100)) > 1e-8))) return null;
+    return { rttDays, rttHours, nightMode, useRttAbsences };
+  }
+  if (kind === "holidayRight") {
+    const { outcome, quantity, settledOn = null } = values;
+    if (!["worked", "rest", "paidOff", "settled", "cancelled"].includes(outcome) || !isValidDateKey(date) || date.endsWith("-05-01") ||
+        !isFrenchPublicHoliday(civil(date).set({ hour: 12 }).toJSDate()) || (outcome === "cancelled" ? quantity !== 0 : ![0.5, 1].includes(quantity)) ||
+        (outcome === "settled" ? !isValidDateKey(settledOn) || settledOn < date : settledOn !== null)) return null;
+    return { outcome, quantity, ...(settledOn && { settledOn }) };
+  }
+  if (kind === "extraEngagement") {
+    const { reference, end, gross = null, hourlyRate = null, hcr = false } = values;
+    if (typeof reference !== "string" || !reference.trim() || reference.length > 120 || /\p{Cc}/u.test(reference) ||
+        !isValidDateKey(end) || end < date || typeof hcr !== "boolean" ||
+        [gross, hourlyRate].some((value) => value !== null && (!amount(value, 0, 1000000) ||
+          Math.abs(value * 100 - Math.round(value * 100)) > 1e-8))) return null;
+    return { reference: reference.trim(), end, gross, hourlyRate, hcr };
+  }
   if (kind === "annual") {
     if (values.target === null) return { target: null };
     const { target, initialized, opening, weeklyLimit = null, includeSunday = true } = values;
@@ -52,12 +95,26 @@ function validateLedgerInput(kind, values, date) {
       typeof includeSunday !== "boolean") return null;
     return { target, initialized, opening, weeklyLimit, includeSunday };
   }
+  if (kind === "dayForfait") {
+    const { end, target, initialized, opening } = values;
+    const latestEnd = civil(date).plus({ years: 1 }).minus({ days: 1 }).toISODate();
+    if (!isValidDateKey(end) || end < date || end > latestEnd || !isValidDateKey(initialized) || initialized < date || initialized > end ||
+        !amount(target, 0.5, 218) || !Number.isInteger(target * 2) || !amount(opening, 0, 366) || !Number.isInteger(opening * 2) ||
+        (initialized === date && opening !== 0)) return null;
+    return { end, target, initialized, opening };
+  }
+  if (kind === "dayEntry") {
+    const { worked, absent, rest, restType = null } = values;
+    if (![worked, absent, rest].every((part) => [0, 0.5, 1].includes(part)) || worked + absent + rest > 1 ||
+        (rest > 0 ? typeof restType !== "string" || !Object.hasOwn(forfaitRestTypes, restType) : restType !== null)) return null;
+    return { worked, absent, rest, restType };
+  }
   return null;
 }
 
-function effectiveContract(amendments, baseHours, date) {
-  return amendments.find((item) => item.date <= date && item.values.weeklyHours != null &&
-    (!item.values.until || date <= item.values.until))?.values.weeklyHours ?? baseHours;
+function effectiveContract(amendments, base, date, field = "weeklyHours") {
+  return amendments.find((item) => item.date <= date && item.values[field] != null &&
+    (!item.values.until || date <= item.values.until))?.values[field] ?? base;
 }
 
 function contractDayPortion(value, day, weekdays) {
@@ -95,6 +152,9 @@ function ledgerStart(filters, inputs) {
     if (item.kind !== "annual" || !item.values.target) continue;
     const period = annualPeriod(item);
     if (period.end >= filters.from && period.from <= filters.to) bounds.push(period.initialized);
+  }
+  for (const item of inputs) {
+    if (item.kind === "restRule" && (item.values.nightMode === "hcrHourly" || item.values.useRttAbsences) && item.date <= filters.to) bounds.push(item.date);
   }
   return bounds.reduce((earliest, date) => date < earliest ? date : earliest);
 }
@@ -150,7 +210,7 @@ function applyHourLedger({ versions, entries, weekData, first, to, asOf }) {
     if (visible && !Object.hasOwn(values, "counterStart")) values.counterStart = complete ? balance : null;
     // A weekly target is only comparable after the complete week is inside the report and has elapsed.
     const closed = week.to <= through && week.to < asOf;
-    if (closed) {
+    if (closed && !week.dayForfaitOnly && (!week.annualWeek || week.annualBoundary)) {
       if (!Number.isFinite(week.delta)) complete = false;
       else if (complete) balance += week.delta + (config.enhanced ? week.premiumBonus || 0 : 0);
       if (visible) weekBalances[week.key] = Number.isFinite(week.delta) ?
@@ -179,11 +239,118 @@ function applyHourLedger({ versions, entries, weekData, first, to, asOf }) {
   return values;
 }
 
+function calculateRestLedger(entries, from, to, asOf) {
+  const totals = new Map();
+  const through = to < asOf ? to : asOf;
+  for (const { date, values } of [...entries].sort((a, b) => a.date.localeCompare(b.date))) {
+    if (date > through) break;
+    for (const entry of values.entries || []) {
+      const { counter, operation, quantity } = entry;
+      const state = totals.get(counter) || { opening: null, resumed: null, credit: 0, used: 0, adjust: 0, balance: null };
+      totals.set(counter, state);
+      if (quantity === null) {
+        state.balance = null;
+        if (date >= from) state[operation] = null;
+        else state.opening = null;
+        continue;
+      }
+      const units = Math.round(quantity * 100);
+      const inPeriod = date >= from;
+      if (operation === "opening") {
+        if (!inPeriod) state.opening = units;
+        else if (state.balance === null) state.resumed = units;
+        else state.adjust += units - state.balance;
+        state.balance = units;
+        continue;
+      }
+      const movement = operation === "used" ? -units : units;
+      if (state.balance !== null) state.balance += movement;
+      if (inPeriod) {
+        if (state[operation] !== null) state[operation] += units;
+      } else state.opening = state.balance;
+    }
+  }
+  return totals;
+}
+
+function automaticRestEntries(rules, { contractStart, contractEnd, to, asOf, nightByDate, fullTimeYear, manual, hasExtra }) {
+  if (!rules.length) return [];
+  const cutoff = [to, civil(asOf).minus({ days: 1 }).toISODate()].sort()[0];
+  const credits = [];
+  const nightOpenings = manual.filter(({ values }) => values.entries?.some((entry) => entry.counter === "nightHours" && entry.operation === "opening"))
+    .map(({ date }) => date).sort();
+  const add = (date, counter, quantity) => credits.push({ date, values: { entries: [{ operation: "credit", counter, quantity }] } });
+  const active = (date) => ruleAt(rules, date)?.values;
+  const stable = (field, first, last, value) => rules.every(({ date, values }) =>
+    date <= first || date > last || (values[field] ?? null) === value);
+  for (let month = civil(rules.at(-1).date).startOf("month"); month.toISODate() <= cutoff; month = month.plus({ months: 1 })) {
+    const first = month.toISODate();
+    const last = month.endOf("month").toISODate();
+    if (last > cutoff) break;
+    const rule = active(first);
+    if (rule && contractStart && contractStart <= first && (!contractEnd || contractEnd >= last) && !hasExtra(first, last)) {
+      for (const counter of ["rttDays", "rttHours"]) {
+        if (rule[counter] != null && stable(counter, first, last, rule[counter])) add(last, counter, rule[counter]);
+      }
+    }
+    if (month.month % 3 !== 0) continue;
+    const quarterStart = month.startOf("quarter");
+    const opening = nightOpenings.findLast((date) => date <= last);
+    let total = 0;
+    let unknown = false;
+    let applies = false;
+    for (let day = quarterStart; day.toISODate() <= last; day = day.plus({ days: 1 })) {
+      const date = day.toISODate();
+      if (active(date)?.nightMode !== "hcrHourly" || (opening && date <= opening) || (contractStart && date < contractStart) ||
+          (contractEnd && date > contractEnd) || hasExtra(date, date)) continue;
+      applies = true;
+      const minutes = nightByDate(date);
+      if (minutes === null) unknown = true;
+      else total += minutes;
+    }
+    if (applies) add(last, "nightHours", unknown ? null : Math.round(total / 60) / 100);
+    if (month.month === 12) {
+      const year = month.startOf("year").toISODate();
+      const yearly = active(year);
+      if (yearly?.nightMode === "hcrAnnual" && stable("nightMode", year, last, yearly.nightMode) &&
+          !hasExtra(year, last) && fullTimeYear(year, last)) add(last, "nightDays", 2);
+    }
+  }
+  return credits;
+}
+
+function holidayRestEntries(records) {
+  return records.filter(({ values }) => values.outcome !== "cancelled").flatMap(({ date, values: { outcome, quantity, settledOn } }) => {
+    const move = (on, operation) => ({ date: on, values: { entries: [{ counter: "holidayDays", operation, quantity }] } });
+    const entries = [move(date, "credit")];
+    if (["paidOff", "settled"].includes(outcome)) entries.push(move(settledOn || date, "used"));
+    return entries;
+  });
+}
+
+function calculateDayForfait(cycle, entries, from, to, asOf) {
+  if (!cycle) return { values: {}, days: [] };
+  const { date, values: { target, end, initialized, opening } } = cycle;
+  const cutoff = [to, asOf, end].sort()[0];
+  const recorded = entries.filter((entry) => entry.date >= initialized && entry.date <= cutoff);
+  const days = recorded.filter((entry) => entry.date >= from).sort((a, b) => a.date.localeCompare(b.date));
+  const values = { dayForfaitStart: date, dayForfaitEnd: end, dayForfaitTarget: target };
+  if (cutoff >= initialized) {
+    for (const [field, key] of [["worked", "dayForfaitWorked"], ["absent", "dayForfaitAbsent"], ["rest", "dayForfaitRest"]]) {
+      values[key] = days.reduce((sum, entry) => sum + entry.values[field], 0);
+    }
+    values.dayForfaitCycleWorked = recorded.reduce((sum, entry) => sum + entry.values.worked, opening);
+    values.dayForfaitRemaining = target - values.dayForfaitCycleWorked;
+  }
+  return { values, days };
+}
+
 function calculateAnnual(period, weekData, to, asOf) {
   if (!period || period.initialized > to || period.initialized > asOf) return {};
   const through = [to, asOf, period.end].sort()[0];
   let realised = minutes(period.opening);
   let paidWeekly = 0;
+  let thresholdIncomplete = false;
   const planned = weekData.reduce((sum, { days }) => sum + days.filter(({ date }) =>
     date >= period.initialized && date <= period.end && (period.includeSunday || civil(date).weekday !== 7))
     .reduce((total, day) => total + day.planned, 0), minutes(period.opening));
@@ -191,15 +358,20 @@ function calculateAnnual(period, weekData, to, asOf) {
     const eligible = week.days.filter(({ date }) => date >= period.initialized && date <= through &&
       (period.includeSunday || civil(date).weekday !== 7));
     if (!eligible.length) continue;
-    if (!week.complete) return { annualTarget: minutes(period.target), annualPlanned: planned };
+    if (!week.hourlyRegime || week.missingContractStart || eligible.some(({ contractual, validationPending }) => !contractual || validationPending)) {
+      return { annualTarget: minutes(period.target), annualPlanned: planned };
+    }
     const actual = eligible.reduce((total, { worked, credited }) => total + worked + credited, 0);
     realised += actual;
-    if (period.weeklyLimit && week.to <= through) paidWeekly += Math.max(0, actual - minutes(period.weeklyLimit));
+    if (period.weeklyLimit && (week.annualBoundary || period.initialized > week.from)) thresholdIncomplete = true;
+    else if (period.weeklyLimit && week.to <= through) paidWeekly += Math.max(0, actual - minutes(period.weeklyLimit));
   }
   const target = minutes(period.target);
-  return { annualTarget: target, annualWorked: realised, annualPlanned: planned, annualWeeklyPaid: paidWeekly,
-    annualRemaining: target - realised, annualClosingExtra: through >= period.end ? Math.max(0, realised - target - paidWeekly) : null };
+  return { annualTarget: target, annualWorked: realised, annualPlanned: planned, annualWeeklyPaid: thresholdIncomplete ? null : paidWeekly,
+    annualRemaining: target - realised,
+    annualClosingExtra: !thresholdIncomplete && through >= period.end ? Math.max(0, realised - target - paidWeekly) : null };
 }
 
 module.exports = { validateLedgerInput, defaultAbsenceTypes, effectiveContract, annualPeriod,
-  ledgerStart, ledgerEnd, applyHourLedger, calculateAnnual, contractDayPortion, planningContractTarget };
+  ledgerStart, ledgerEnd, applyHourLedger, calculateAnnual, contractDayPortion, planningContractTarget,
+  restCounters, calculateRestLedger, automaticRestEntries, holidayRestEntries, forfaitRestTypes, calculateDayForfait };

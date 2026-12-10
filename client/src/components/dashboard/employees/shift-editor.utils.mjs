@@ -150,6 +150,12 @@ export function validateShiftDraft(draft, range) {
   return null;
 }
 
+export function suggestedPlanningBreak(range, breakMinutes, policy) {
+  if (!policy || range.error || !/^\d+$/.test(breakMinutes)) return null;
+  const elapsed = (range.end - range.start) / 60_000;
+  return elapsed >= policy.afterMinutes && Number(breakMinutes) < policy.durationMinutes ? policy.durationMinutes : null;
+}
+
 export function makeExtraShift(draft, previous) {
   const range = getShiftDraftRange(previous);
   const nextStart = !range.error && dateKey(range.end) === draft.date ? timeKey(range.end) : "18:00";

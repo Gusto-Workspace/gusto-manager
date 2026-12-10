@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { estimatePlanningCost } from "../src/components/dashboard/employees/planning-grid.utils.mjs";
+
+test("the planning cost uses net scheduled time and stays unknown if a rate is unavailable", () => {
+  const rows = [{ employee: { _id: "a" }, startedMinutes: 450 }, { employee: { _id: "b" }, startedMinutes: 210 },
+    { employee: { _id: "without-work" }, startedMinutes: 0 }];
+  assert.equal(estimatePlanningCost(rows, { a: { hourlyCost: 18.75 }, b: { hourlyCost: 15 } }), 193.13);
+  assert.equal(estimatePlanningCost(rows, { a: { hourlyCost: 18.75 } }), null);
+});
 import {
   buildPlanningGrid,
   getPlanningEmployees,

@@ -38,9 +38,15 @@ function EmployeePayroll({ restaurantId, employeeId, employeeName }) {
       </header>
       <div className="flex flex-wrap items-center gap-2 p-4 midTablet:p-5">
         <button type="button" className={action} onClick={() => open("contract")}>Rémunération et contrat</button>
-        <button type="button" className={action} onClick={() => open("amendment")}>Modifier les heures prévues au contrat</button>
+        <button type="button" className={action} onClick={() => open("amendment")}>Renseigner un avenant au contrat</button>
+        <button type="button" className={action} onClick={() => open("extraEngagement")}>Renseigner une vacation d’Extra</button>
         <button type="button" className={action} onClick={() => open("hoursEntry")}>Ajuster le compteur d’heures</button>
+        <button type="button" className={action} onClick={() => open("restEntry")}>Saisir un droit individuel</button>
+        <button type="button" className={action} onClick={() => open("restRule")}>Acquisition des RTT et repos de nuit</button>
+        <button type="button" className={action} onClick={() => open("holidayRight")}>Qualifier un jour férié garanti</button>
         <button type="button" className={action} onClick={() => open("annual")}>Suivi annuel des heures (annualisation)</button>
+        <button type="button" className={action} onClick={() => open("dayForfait")}>Enregistrer un forfait en jours</button>
+        <button type="button" className={action} onClick={() => open("dayEntry")}>Déclarer une journée ou demi-journée</button>
         <button type="button" className={action} onClick={() => open("leave")}>Reprendre les soldes de congés</button>
         {saved && <span role="status" className="text-sm text-[#146144]">Données enregistrées.</span>}
       </div>

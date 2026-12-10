@@ -40,6 +40,7 @@ const defaults = {
 };
 const months = Array.from({ length: 12 }, (_, index) => [index + 1,
   new Intl.DateTimeFormat("fr-FR", { month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(2026, index, 1)))]);
+const weekdayNames = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
 const absenceNames = frenchPlanning.absenceTypes;
 const absenceTypes = Object.keys(absenceNames).filter((key) => key !== "unspecified");
 const absenceGroups = [["", "Absences à configurer"], ["employer", "Absences indemnisées par l’employeur"],
@@ -99,6 +100,33 @@ function Numeric({ name, value, onChange, min = 0, max = 500, step = 1, ...props
     onChange={(event) => onChange(event.target.value === "" ? null : Number(event.target.value))} />;
 }
 
+function ReferenceWorkdays({ value, change }) {
+  const selected = value.weekdays;
+  if (!selected) return <>
+    <Dropdown name="Nombre de jours travaillés de référence" value={value.workdays} numeric
+      options={[3, 4, 5, 6, 7].map((count) => [count, `${count} jours par semaine`])} onChange={(workdays) => change({ workdays })} />
+    <button type="button" className="text-sm font-medium text-blue underline"
+      onClick={() => change({ weekdays: weekdayNames.slice(0, value.workdays).map((_, index) => index + 1) })}>
+      Choisir les jours
+    </button>
+  </>;
+  return <>
+    <div role="group" aria-label="Jours travaillés de référence" className="flex flex-wrap gap-2">
+      {weekdayNames.map((name, index) => {
+        const day = index + 1;
+        return <label key={day} className="inline-flex items-center gap-1.5 rounded-lg border border-darkBlue/15 px-2 py-1 text-sm">
+          <input type="checkbox" checked={selected.includes(day)} onChange={(event) => {
+            const weekdays = event.target.checked ? [...selected, day].sort((a, b) => a - b) : selected.filter((item) => item !== day);
+            change({ workdays: weekdays.length, weekdays });
+          }} />{name}
+        </label>;
+      })}
+    </div>
+    <button type="button" className="text-sm font-medium text-blue underline" disabled={value.workdays < 3}
+      onClick={() => change({ weekdays: null })}>Utiliser le nombre de jours uniquement</button>
+  </>;
+}
+
 function OvertimeBands({ title, help, thresholdLabel, value, change, lines }) {
   return <table aria-label={title} className="my-4 w-full table-fixed text-left text-sm">
     <caption className="pb-2 text-left font-semibold"><HelpLabel label={title} help={help} /></caption>
@@ -139,10 +167,8 @@ function StructuralHoursHelp({ example }) {
     <p><strong>Activé.</strong> Gusto multiplie les heures structurelles hebdomadaires par 52 ÷ 12 pour un mois civil complet couvert par le contrat, avec un volume contractuel et une règle de majoration stables.
       {example && <> Dans cet exemple, cela donne <strong>{formatReportValue(example.monthly / 60, "number")} h</strong> structurelles par mois.</>}
     </p>
-    <p><strong>Désactivé.</strong> Gusto additionne la part des heures structurelles de chaque semaine comprise dans la période du rapport.
-      {example && <> Quatre semaines complètes donnent <strong>{formatHrMinutes(example.weekly * 4)}</strong> et cinq donnent <strong>{formatHrMinutes(example.weekly * 5)}</strong>.</>}
-    </p>
-    <p>Le décompte reste hebdomadaire si le rapport ou le contrat couvre seulement une partie du mois, ou si le volume ou la règle change en cours de mois. En régime annualisé, les règles du cycle s’appliquent.</p>
+    <p><strong>Désactivé.</strong> {settingsHelp.structuralProration} Par exemple, 4 h par semaine réparties sur cinq jours de référence donnent <strong>18 h 24</strong> pour un mois qui contient 23 de ces jours.</p>
+    <p>Cette répartition s’applique aussi si le rapport ou le contrat couvre une partie du mois, ou si le volume ou la règle change en cours de mois. En régime annualisé, les règles du cycle s’appliquent.</p>
     <p>Les heures effectuées au-delà du contrat{example && <> de {formatHrMinutes(example.contract)}</>} apparaissent séparément comme <strong>heures supplémentaires exceptionnelles</strong>.</p>
   </>;
 }
@@ -590,6 +616,12 @@ export default function PersonnelSettings({ restaurantId, employees = [] }) {
   const convention = Object.hasOwn(updates, "convention") ? updates.convention : state?.convention;
   const dirty = Object.keys(updates).length > 0;
   const invalidMealAmount = amountDraft !== null && parseMealAmount(amountDraft) === undefined;
+  const tooFewWorkdays = Boolean(updates.overtime && updates.overtime.workdays < 3);
+  const plannedPause = rules?.overtime.plannedPause;
+  const invalidPause = Boolean(plannedPause && (!Number.isInteger(plannedPause.afterMinutes) || plannedPause.afterMinutes < 1 ||
+    plannedPause.afterMinutes > 1440 || !Number.isInteger(plannedPause.durationMinutes) || plannedPause.durationMinutes < 1 ||
+    plannedPause.durationMinutes >= plannedPause.afterMinutes));
+  const invalid = invalidMealAmount || tooFewWorkdays || invalidPause;
   function change(kind, values) {
     setSaved("");
     setConfirmation(null);
@@ -619,7 +651,7 @@ export default function PersonnelSettings({ restaurantId, employees = [] }) {
   }
 
   async function save(futureChoice) {
-    if (busy || !dirty || invalidMealAmount) return;
+    if (busy || !dirty || invalid) return;
     setBusy(true);
     setError("");
     try {
@@ -666,9 +698,21 @@ export default function PersonnelSettings({ restaurantId, employees = [] }) {
                 <Row label="Convention collective" help="convention"><Dropdown name="Convention collective" value={convention}
                   options={[["", "À renseigner"], ["1979", "HCR · IDCC 1979"]]} onChange={chooseConvention} /></Row>
                 <Row label="Jours travaillés de référence" help="workdays">
-                  <Dropdown name="Jours travaillés de référence" value={rules.overtime.workdays} numeric
-                    options={[3, 4, 5, 6, 7].map((n) => [n, n + " jours par semaine"])}
-                    onChange={(workdays) => change("overtime", { workdays, weekdays: null })} />
+                  <ReferenceWorkdays value={rules.overtime} change={(values) => change("overtime", values)} />
+                </Row>
+                <Row label="Proposer une pause dans le planning" help="plannedPause">
+                  <Switch name="Proposer une pause dans le planning" value={plannedPause}
+                    onChange={(enabled) => change("overtime", { plannedPause: enabled ? { afterMinutes: 360, durationMinutes: 20 } : null })} />
+                  {plannedPause && <div className="grid w-full gap-2 midTablet:grid-cols-2">
+                    <label className="grid gap-1 text-xs">Durée du service à partir de (min)
+                      <Numeric name="Durée du service à partir de (min)" value={plannedPause.afterMinutes} min={1} max={1440}
+                        onChange={(afterMinutes) => change("overtime", { plannedPause: { ...plannedPause, afterMinutes } })} />
+                    </label>
+                    <label className="grid gap-1 text-xs">Pause proposée (min)
+                      <Numeric name="Pause proposée (min)" value={plannedPause.durationMinutes} min={1} max={1439}
+                        onChange={(durationMinutes) => change("overtime", { plannedPause: { ...plannedPause, durationMinutes } })} />
+                    </label>
+                  </div>}
                 </Row>
                 <Row label="Rémunérer les pauses" help="paidBreaks">
                   <Switch name="Rémunérer les pauses" value={rules.clockRules.paidBreaks}
@@ -676,6 +720,10 @@ export default function PersonnelSettings({ restaurantId, employees = [] }) {
                 </Row>
                 <Row label="Prise en compte du retard" help="lateArrival">
                   <button type="button" className="text-sm font-medium text-blue underline" onClick={() => setSection("clock")}>Voir les règles d’arrivée</button>
+                </Row>
+                <Row label="Taux estimatif de charges patronales (%)" help="employerCharges">
+                  <Numeric name="Taux estimatif de charges patronales (%)" value={rules.overtime.employerChargesPercent} min={0} max={500}
+                    step={0.01} placeholder="À renseigner" onChange={(employerChargesPercent) => change("overtime", { employerChargesPercent })} />
                 </Row>
                 <MealSettings value={rules.rules} change={(values) => change("rules", values)}
                   amountDraft={amountDraft} setAmountDraft={setAmountDraft} invalidAmount={invalidMealAmount} employees={employees || []} />
@@ -686,6 +734,8 @@ export default function PersonnelSettings({ restaurantId, employees = [] }) {
           </div>
           <footer className="sticky bottom-0 flex flex-wrap items-center justify-end gap-3 border-t border-darkBlue/10 bg-white px-4 py-3">
             {invalidMealAmount && <p role="alert" className="flex-1 text-sm text-red">Saisissez un montant en euros avec deux décimales au maximum.</p>}
+            {tooFewWorkdays && <p role="alert" className="flex-1 text-sm text-red">Sélectionnez au moins trois jours de référence pour l’établissement.</p>}
+            {invalidPause && <p role="alert" className="flex-1 text-sm text-red">Saisissez des durées en minutes entières. La pause doit être plus courte que le seuil.</p>}
             {error && <p role="alert" className="flex-1 text-sm text-red">{error}</p>}
             {saved && <p role="status" className="flex-1 text-sm text-darkBlue/80">{saved}</p>}
             {confirmation && <div className="grid w-full gap-2 text-sm" role="group" aria-label="Confirmer les effets de l’enregistrement">
@@ -699,7 +749,7 @@ export default function PersonnelSettings({ restaurantId, employees = [] }) {
                 </> : <button type="button" className={primary} disabled={busy} onClick={() => save()}>Confirmer et enregistrer</button>}
               </div>
             </div>}
-            {!confirmation && <button type="button" className={primary} disabled={busy || !dirty || invalidMealAmount} onClick={() => save()}>
+            {!confirmation && <button type="button" className={primary} disabled={busy || !dirty || invalid} onClick={() => save()}>
               {busy ? "Enregistrement…" : "Enregistrer"}
             </button>}
           </footer>

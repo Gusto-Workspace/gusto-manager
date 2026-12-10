@@ -20,6 +20,7 @@ import {
   shiftTemplateDraftPatch,
   shiftTemplateFromDraft,
   SHIFT_TIME_OPTIONS,
+  suggestedPlanningBreak,
   updatePlanningEmployee,
   validateShiftDraft,
 } from "../src/components/dashboard/employees/shift-editor.utils.mjs";
@@ -28,6 +29,17 @@ process.env.TZ = "Europe/Paris";
 const date = parsePlanningDate("2026-11-18");
 const newDraft = () =>
   makeShiftDraft({ employeeId: "employee-a", slot: getPlanningSlot(date) });
+
+test("a suggested pause uses elapsed time per shift and preserves a manually longer pause", () => {
+  const policy = { afterMinutes: 360, durationMinutes: 20 };
+  const range = (startTime, endTime) => getShiftDraftRange({ ...newDraft(), startTime, endTime });
+  assert.equal(suggestedPlanningBreak(range("09:00", "14:59"), "0", policy), null);
+  assert.equal(suggestedPlanningBreak(range("09:00", "15:00"), "0", policy), 20);
+  assert.equal(suggestedPlanningBreak(range("22:00", "04:30"), "10", policy), 20);
+  assert.equal(suggestedPlanningBreak(range("22:00", "04:30"), "25", policy), null);
+  assert.equal(suggestedPlanningBreak(range("09:00", "17:00"), "0", null), null);
+  assert.equal(suggestedPlanningBreak(range("09:00", "17:00"), "invalid", policy), null);
+});
 
 test("a shift template reuses Paris wall times without copying the employee, shift ID or date", () => {
   const original = { ...newDraft(), shiftId: "source", title: "Fermeture", position: "Bar", notes: "Fermer la terrasse",

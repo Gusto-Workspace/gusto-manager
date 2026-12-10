@@ -1,5 +1,6 @@
 const { DateTime } = require("luxon");
 const { packageWorkbook, renderColumnsXml, renderRowXml, columnNumberToLetters, escapeXml } = require("./render-time-clock-export-workbook.service");
+const { forfaitRestTypes } = require("../employees/personnel-report-ledgers.service");
 
 const ZONE = "Europe/Paris";
 const DATE_FORMAT = 3;
@@ -115,7 +116,7 @@ function buildSummary(report) {
       ...report.weeks.map(({ key, label }) => ({ ...byKey.get(key), label: byKey.has("counterStart")
         ? `${label} (Variation compteur)` : `${label} (Heures supp./compl.)` })),
       ...["counterEnd", "counterChanges", "recoveryBalance"].map((key) => byKey.get(key)).filter(Boolean),
-      { ...byKey.get("normalHours"), label: "Heures normales (h)" }, descriptor("exceptional", "Heures Supp/Comp Exceptionnelles (h)", "minutes")] },
+      { ...byKey.get("normalHours"), label: "Dépassement hors tranches majorées (h)" }, descriptor("exceptional", "Heures Supp/Comp Exceptionnelles (h)", "minutes")] },
     { label: "Heures retenues par semaine (h)", columns: report.weeks.map((week) => ({
       ...descriptor(week.key, `${week.label} (${formatPeriodDates(week.periodFrom, week.periodTo)})`, "minutes"),
       weekWork: true,
@@ -128,6 +129,9 @@ function buildSummary(report) {
       ...["mealsProposed", "mealTickets", "basket"].map((key) => byKey.get(key)).filter(Boolean)] },
     { ...groups.get("absence"), columns: [...groups.get("absence").columns, ...report.absenceDetailColumns
       .filter(({ key }) => !groups.get("absence").columns.some((col) => col.key === key))] },
+    ...(groups.has("rest") ? [groups.get("rest")] : []),
+    ...(groups.has("dayForfait") ? [groups.get("dayForfait")] : []),
+    ...(groups.has("extra") ? [groups.get("extra")] : []),
     ...(groups.has("annual") ? [groups.get("annual")] : []),
     ...(groups.has("skello") ? [groups.get("skello")] : []),
   ];
@@ -240,6 +244,26 @@ function appendEmployeeSheet(sheet, report, item, items, premiums, specialHeader
         null, null, null, null, cells[27], cells[29], cells[28],
         ...(proposals ? [null, null, cells[30]] : []),
       ]));
+    }
+  }
+  if (item.declaredDays?.length) {
+    sheet.rows.push(line([]), title("Déclarations du forfait en jours"),
+      header(["Date", "Travaillé (j)", "Absence (j)", "Repos (j)", "Qualification du repos"]));
+    for (const { date, values: { worked, absent, rest, restType } } of item.declaredDays) {
+      sheet.rows.push(line([dateCell(date), numberCell(worked), numberCell(absent), numberCell(rest), forfaitRestTypes[restType]]));
+    }
+  }
+  if (item.extraEngagements?.length) {
+    sheet.rows.push(line([]), title("Vacations"), header(["Référence", "Début", "Fin", "Taux contractuel (€)",
+      "Brut total déclaré (€)", "Indemnité de congés HCR (€)"]));
+    for (const { reference, date, end, hourlyRate, gross, leaveIndemnity } of item.extraEngagements) {
+      sheet.rows.push(line([reference, dateCell(date), dateCell(end), numberCell(hourlyRate), numberCell(gross), numberCell(leaveIndemnity)]));
+    }
+  }
+  if (item.contractRates?.length) {
+    sheet.rows.push(line([]), title("Taux horaires contractuels"), header(["Du", "Au", "Taux horaire brut contractuel (€)"]));
+    for (const { from, to, hourlyRate } of item.contractRates) {
+      sheet.rows.push(line([dateCell(from), dateCell(to), numberCell(hourlyRate)]));
     }
   }
 }

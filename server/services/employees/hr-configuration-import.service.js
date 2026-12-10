@@ -7,6 +7,7 @@ const Input = require("../../models/personnel-report-input.model");
 const Import = require("../../models/hr-configuration-import.model");
 const { addDaysToDateKey, isValidDateKey, toLocalDateKey } = require("./time-clock.service");
 const { validateValues } = require("./personnel-report-pay.service");
+const { overtimePlanningFields, overtimePlanningField } = require("./personnel-report-rule-dates.service");
 const { FORMAT, VERSION, kinds, disabledRules, HrConfigurationError, readHrConfiguration, portableValues, storageDate, confirmRule } = require("./hr-configuration-format.service");
 
 const audience = "gusto-hr-configuration";
@@ -43,8 +44,12 @@ function currentAt(records, kind, date) {
   return records.find((item) => item.kind === kind && item.date <= date);
 }
 
-function describeValues(kind, item) {
-  return item ? portableValues(kind, item.values) : null;
+function describeValues(kind, item, records = []) {
+  if (!item) return null;
+  if (kind !== "overtime") return portableValues(kind, item.values);
+  const versions = records.filter((row) => row.kind === "overtime");
+  const inherited = overtimePlanningFields.map((field) => [field, overtimePlanningField(versions, field, item.date)]);
+  return portableValues(kind, { ...item.values, ...Object.fromEntries(inherited.filter(([, value]) => value !== undefined)) });
 }
 
 function publicImport(batch) {
@@ -67,7 +72,7 @@ async function exportConfiguration(restaurantId) {
     // Report weeks are selected by their Monday and monthly meal settings by their month.
     const date = today;
     const current = currentAt(records, kind, date);
-    const values = describeValues(kind, current);
+    const values = describeValues(kind, current, records);
     const financial = kind === "rules" && values?.amount != null;
     return [kind, {
       status: values ? financial ? "to_confirm" : "confirmed" : "unavailable",
@@ -108,7 +113,7 @@ function compareRules(configuration, effects, records) {
     const current = currentAt(records, kind, date ?? (kind === "rules" ? effect.slice(0, 7) : effect));
     const exact = date !== null && current?.date === date ? current : null;
     const later = records.findLast((item) => item.kind === kind && item.date > (date ?? effect));
-    const previous = describeValues(kind, current);
+    const previous = describeValues(kind, current, records);
     const financialReview = kind === "rules" && rule.values?.amount != null && !rule.review;
     const hasExistingMealAmount = kind === "rules" && rule.preserveUnspecified && rule.values?.amount === null && previous?.amount != null;
     const conflictingMealMode = hasExistingMealAmount && previous.mode !== rule.values.mode;
@@ -118,6 +123,10 @@ function compareRules(configuration, effects, records) {
     if (kind === "rules" && rule.values?.mode === "combined" && previous?.mode === "combined" &&
         !Object.hasOwn(rule.values, "takenCriteria") && Object.hasOwn(previous, "takenCriteria")) {
       rule = { ...rule, values: { ...rule.values, takenCriteria: previous.takenCriteria } };
+    }
+    if (kind === "overtime" && rule.values && previous) {
+      const inherited = overtimePlanningFields.filter((field) => Object.hasOwn(previous, field) && !Object.hasOwn(rule.values, field));
+      rule = { ...rule, values: { ...Object.fromEntries(inherited.map((field) => [field, previous[field]])), ...rule.values } };
     }
     if (kind === "absenceRules" && rule.preserveUnspecified &&
         rule.values && Object.keys(rule.values.categories).length) {

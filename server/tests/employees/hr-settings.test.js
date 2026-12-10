@@ -7,8 +7,13 @@ const mongoose = require("mongoose");
 const jwt = require("jsonwebtoken");
 process.env.JWT_SECRET = "synthetic-hr-settings";
 process.env.TIME_CLOCK_SECRET = "synthetic-clock-settings";
+const vapid = require("web-push").generateVAPIDKeys();
+process.env.VAPID_SUBJECT = "mailto:hr-settings@example.test";
+process.env.VAPID_PUBLIC_KEY = vapid.publicKey;
+process.env.VAPID_PRIVATE_KEY = vapid.privateKey;
 const routes = require("../../routes/admin/hr-configuration.routes");
 const clock = require("../../routes/time-clock.routes");
+const employees = require("../../routes/employees.routes");
 const Restaurant = require("../../models/restaurant.model");
 const Owner = require("../../models/owner.model");
 const Employee = require("../../models/employee.model");
@@ -21,6 +26,62 @@ const { ABSENCE_TYPES } = require("../../services/employees/planning-absence.ser
 const { defaultClockRules } = require("../../services/employees/time-clock-payroll.service");
 
 const uri = process.env.GUSTO_CLOCK_TEST_MONGO_URI;
+test("the planning pause suggestion is versioned, optional and tenant-scoped", {
+  skip: uri ? false : "Dedicated loopback MongoDB replica set required",
+}, async (t) => {
+  const parsed = new URL(uri);
+  assert.equal(parsed.protocol, "mongodb:");
+  assert.equal(parsed.hostname, "127.0.0.1");
+  assert.equal(parsed.username + parsed.password + parsed.pathname, "/");
+  const oid = () => new mongoose.Types.ObjectId();
+  await mongoose.connect(uri, { dbName: `gusto_planning_pause_${oid()}`, serverSelectionTimeoutMS: 5000 });
+  const listener = express().use(express.json()).use(routes).use(clock).use(employees).listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  t.after(async () => {
+    listener.close();
+    try { await mongoose.connection.dropDatabase(); } finally { await mongoose.disconnect(); }
+  });
+  const [owner, restaurant, other, employee, profile] = Array.from({ length: 5 }, oid);
+  await Owner.collection.insertOne({ _id: owner, firstname: "Propriétaire fictif" });
+  await Restaurant.collection.insertMany([restaurant, other].map((_id) => ({
+    _id, owner_id: owner, name: "Restaurant fictif", options: { employees: true }, employees: _id === restaurant ? [employee] : [],
+  })));
+  await Employee.collection.insertOne({ _id: employee, accountType: "employee", restaurants: [restaurant], restaurantProfiles: [{
+    _id: profile, restaurant, snapshot: { dateOnPost: new Date("2020-01-01T00:00:00Z") },
+    employment: { contractualUnit: "week", contractualValue: 35, contractType: "CDI" },
+  }] });
+  await Input.collection.insertOne({ _id: `${restaurant}:${profile}:contract:-`, restaurant, employee, profile,
+    kind: "contract", date: "-", values: { hourlyRate: 15 }, revision: 1, updatedBy: "fixture" });
+  const token = jwt.sign({ role: "owner", id: String(owner), restaurantId: String(restaurant) }, process.env.JWT_SECRET);
+  const call = (path, method, body, authenticated = true) => fetch(`http://127.0.0.1:${listener.address().port}${path}`, {
+    method, headers: { ...(authenticated && { Authorization: `Bearer ${token}` }), "Content-Type": "application/json" },
+    body: body && JSON.stringify(body),
+  });
+  const suffix = "/employees/planning/pause-suggestion";
+  const today = DateTime.now().setZone("Europe/Paris").toISODate();
+  const path = `/restaurants/${restaurant}${suffix}?date=${today}`;
+  const settings = `/restaurants/${restaurant}/hr-configuration`;
+  assert.equal((await call(path, "GET", null, false)).status, 403);
+  assert.equal((await call(`/restaurants/${other}${suffix}?date=${today}`)).status, 403);
+  assert.equal((await call(`/restaurants/${restaurant}${suffix}?date=2026-02-31`)).status, 400);
+  assert.deepEqual(await (await call(path)).json(), { plannedPause: null });
+  const plannedPause = { afterMinutes: 360, durationMinutes: 20 };
+  const update = (revision, value) => ({ revision, updates: { overtime: { enabled: false, workdays: 5, plannedPause: value,
+    employerChargesPercent: value === null ? null : 25 } } });
+  assert.equal((await call(settings, "PUT", update(0, { afterMinutes: 360, durationMinutes: -1 }))).status, 422);
+  assert.equal((await call(settings, "PUT", update(0, plannedPause))).status, 200);
+  const active = await call(path);
+  assert.equal(active.headers.get("cache-control"), "private, no-store");
+  assert.deepEqual(await active.json(), { plannedPause });
+  const week = DateTime.fromISO(today, { zone: "Europe/Paris" }).startOf("week").toISODate();
+  const forecast = await (await call(`/restaurants/${restaurant}/employees/reports/planning-targets?from=${week}`)).json();
+  assert.equal(forecast.employerChargesPercent, 25);
+  assert.equal(forecast.targets[String(employee)].hourlyCost, 18.75);
+  assert.deepEqual(await (await call(`/restaurants/${restaurant}${suffix}?date=2020-01-01`)).json(), { plannedPause: null });
+  assert.equal((await call(settings, "PUT", update(1, null))).status, 200);
+  assert.deepEqual(await (await call(path)).json(), { plannedPause: null });
+});
+
 test("a confirmed leave backfill takes only the uncovered month and replays without new writes", {
   skip: uri ? false : "Dedicated loopback MongoDB replica set required",
 }, async (t) => {
@@ -132,7 +193,7 @@ test("direct settings ignore draft records, preserve a legacy future rule and ex
   const settingsPath = `/restaurants/${restaurant}/hr-configuration`;
   const reportPath = `/restaurants/${restaurant}/employees/reports`;
   const get = async () => (await call(settingsPath)).json();
-  const download = () => call(reportPath + "/export/excel", "POST", { from: today, to: today });
+  const download = (period = { from: today, to: today }) => call(reportPath + "/export/excel", "POST", period);
   assert.equal((await get()).rules.rules, null);
   assert.deepEqual((await get()).rules.clockRules, defaultClockRules);
   assert.equal((await call(`/restaurants/${other}/hr-configuration`)).status, 403);
@@ -153,6 +214,38 @@ test("direct settings ignore draft records, preserve a legacy future rule and ex
   assert.equal(second.status, 200);
   const summary = parseXlsxSheets(Buffer.from(await second.arrayBuffer()))[0].rows;
   assert.equal(Number(summary[3][summary[2].indexOf("Repas Dûs")]), 1);
+
+  const rightsPath = `${reportPath}/inputs/${employee}/restEntry/${today}`;
+  const rights = (operation, quantity, revision) => ({ revision, values: { counter: "rttDays", operation, quantity,
+    title: "Mouvement fictif" } });
+  assert.equal((await call(`/restaurants/${other}/employees/reports/inputs/${employee}/restEntry/${today}`, "PUT", rights("opening", 3, 0))).status, 403);
+  assert.equal((await call(rightsPath, "PUT", rights("opening", 3, 0))).status, 200);
+  assert.equal((await call(rightsPath, "PUT", rights("used", 0.5, 1))).status, 200);
+  assert.equal((await call(rightsPath, "PUT", rights("used", 0.5, 1))).status, 409);
+  const rightsDownload = await download();
+  assert.equal(rightsDownload.status, 200);
+  const [rightsSummary] = parseXlsxSheets(Buffer.from(await rightsDownload.arrayBuffer()));
+  assert.equal(rightsSummary.rows[3][rightsSummary.rows[2].indexOf("RTT · Solde (j)")], 2.5);
+  assert.equal((await (await call(rightsPath)).json()).values.entries.length, 2);
+
+  const dayInput = (kind, date) => `${reportPath}/inputs/${employee}/${kind}/${date}`;
+  const declaration = { worked: 0.5, absent: 0, rest: 0.5, restType: "weekly" };
+  assert.equal((await call(dayInput("dayEntry", today), "PUT", { revision: 0, values: declaration })).status, 422);
+  const forfait = { target: 218, initialized: today, opening: 0, end: local.plus({ months: 10 }).toISODate() };
+  assert.equal((await call(dayInput("dayForfait", today), "PUT", { revision: 0, values: forfait })).status, 200);
+  assert.equal((await call(dayInput("dayEntry", today), "PUT", { revision: 0, values: declaration })).status, 200);
+  assert.equal((await call(dayInput("dayForfait", today), "PUT", { revision: 1,
+    values: { ...forfait, initialized: local.plus({ days: 1 }).toISODate() } })).status, 409);
+  const dayWorkbook = parseXlsxSheets(Buffer.from(await (await download()).arrayBuffer()));
+  const daysSummary = dayWorkbook[0].rows;
+  assert.equal(daysSummary[3][daysSummary[2].indexOf("Jours travaillés déclarés (j)")], 0.5);
+  assert.ok(dayWorkbook[1].rows.flat().includes("Repos hebdomadaire"));
+
+  const vacationDate = local.minus({ days: 2 }).toISODate();
+  const vacation = { reference: "CDD d’usage de recette", end: vacationDate, hourlyRate: 16, gross: 110, hcr: true };
+  assert.equal((await call(dayInput("extraEngagement", vacationDate), "PUT", { revision: 0, values: vacation })).status, 200);
+  const vacationWorkbook = parseXlsxSheets(Buffer.from(await (await download({ from: vacationDate, to: vacationDate })).arrayBuffer()));
+  assert.ok(vacationWorkbook[1].rows.flat().includes(11));
 
   await Input.collection.insertOne({ _id: `${restaurant}:restaurant:rules:${future}`, restaurant, kind: "rules", date: future,
     values: { ...meal, quantity: 3 }, revision: 1, updatedBy: "old-admin" });

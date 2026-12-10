@@ -28,7 +28,7 @@ import {
   validateShiftDraft,
 } from "./shift-editor.utils.mjs";
 import {
-  buildPlanningGrid, getPlanningEmployees, getPlanningPeriod, isLeaveShiftRecord, publicationRanges,
+  buildPlanningGrid, estimatePlanningCost, getPlanningEmployees, getPlanningPeriod, isLeaveShiftRecord, publicationRanges,
   movePlanningDate, normalizePlanningText, parisPlanningDateKey, parsePlanningDate,
   plannedShiftMinutes, planningDateKey, restorePlanningConsultation, PLANNING_GROUPS, PLANNING_TIME_ZONE, PLANNING_VIEWS,
 } from "./planning-grid.utils.mjs";
@@ -528,6 +528,8 @@ export default function PlanningEmployeesComponent() {
   const counterRequestKey = `${restaurantId}:${exportDateRange.from}:${exportDateRange.to}`;
   const visibleCounters = planningCounters?.key === counterRequestKey ? planningCounters : null;
   const currentTargets = planningTargets?.key === counterRequestKey ? planningTargets.targets : undefined;
+  const costEnabled = weekByEmployee && planningTargets?.key === counterRequestKey && planningTargets.employerChargesPercent != null;
+  const planningCost = costEnabled ? estimatePlanningCost(grid.groups.flatMap(({ rows }) => rows), currentTargets) : null;
   const showCounterControl = weekByEmployee && filteredEmployees.some(({ _id }) => currentTargets?.[String(_id)]?.hasCounter === true);
   useEffect(() => {
     if (!weekByEmployee || !restaurantId) return undefined;
@@ -535,7 +537,8 @@ export default function PlanningEmployeesComponent() {
     axios.get(`${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/employees/reports/planning-targets`, {
       ...getAuthConfig(), signal: controller.signal, params: { from: exportDateRange.from },
     }).then(({ data }) => {
-      if (!controller.signal.aborted) setPlanningTargets({ key: counterRequestKey, targets: data.targets });
+      if (!controller.signal.aborted) setPlanningTargets({ key: counterRequestKey, targets: data.targets,
+        employerChargesPercent: data.employerChargesPercent });
     }).catch(() => {
       if (!controller.signal.aborted) setPlanningTargets(null);
     });
@@ -549,7 +552,8 @@ export default function PlanningEmployeesComponent() {
       ...getAuthConfig(), signal: controller.signal, params: { from: exportDateRange.from, to: exportDateRange.to },
     }).then(({ data }) => {
       if (!controller.signal.aborted) setPlanningCounters({ key: counterRequestKey, rows: Object.fromEntries(data.rows
-        .map(({ employee, values }) => [employee.id, { balance: values.counterEnd, annualRemaining: values.annualRemaining }])) });
+        .map(({ employee, values }) => [employee.id, { balance: values.counterEnd, annualRemaining: values.annualRemaining,
+          dayForfaitRemaining: values.dayForfaitRemaining }])) });
     }).catch(() => {
       if (!controller.signal.aborted) setPlanningCounters({ key: counterRequestKey, error: true });
     });
@@ -582,6 +586,8 @@ export default function PlanningEmployeesComponent() {
         counterControl={showCounterControl && <button type="button" aria-pressed={showCounters}
           onClick={() => setShowCounters((value) => !value)} className={styles.control}>{t("planning:counters.toggle")}</button>}
       />
+      {costEnabled && <p className="px-2 text-sm text-darkBlue/75" role="status">{planningCost === null ? t("planning:cost.unavailable")
+        : t("planning:cost.total", { amount: new Intl.NumberFormat(router.locale || "fr", { style: "currency", currency: "EUR" }).format(planningCost) })}</p>}
       {showCounterControl && showCounters && !visibleCounters && <p className="px-2 text-sm text-darkBlue/75" role="status">{t("planning:counters.loading")}</p>}
       {showCounterControl && showCounters && visibleCounters?.error && <p className="px-2 text-sm text-red" role="alert">{t("planning:counters.error")}</p>}
       {counterRows && <p className="px-2 text-sm text-darkBlue/75">{t("planning:counters.help")}</p>}

@@ -28,7 +28,8 @@ const { previewEmployeeErasure, eraseArchivedEmployee } = require("../services/e
 const TimeClockSession = require("../models/time-clock-session.model");
 const { clockPinWriteProblem, provisionInitialClockPin, withClockPinTransaction, workforceHistoryRoster } = require("../services/employees/time-clock-pin.service");
 const { clockTransaction, lockClockEmployees, timeClockConflict } = require("../services/employees/time-clock-write.service");
-const { getEmployeeDisplay } = require("../services/employees/time-clock.service");
+const { getEmployeeDisplay, isValidDateKey } = require("../services/employees/time-clock.service");
+const PersonnelReportInput = require("../models/personnel-report-input.model");
 const RestaurantModel = require("../models/restaurant.model");
 const OwnerModel = require("../models/owner.model");
 const TrainingSession = require("../models/logs/training-session.model");
@@ -2315,6 +2316,18 @@ function planningManager(handler) {
 }
 
 const planningActionsPath = "/restaurants/:restaurantId/employees/planning";
+
+router.get(`${planningActionsPath}/pause-suggestion`, planningManager(async (req, res, restaurant, _roster, access) => {
+  if (String(req.user?.restaurantId || "") !== String(restaurant) || access.restaurant.options?.employees !== true) {
+    return res.status(403).json({ message: "Sélectionnez ce restaurant pour consulter ses réglages de planning." });
+  }
+  if (!isValidDateKey(req.query.date)) return res.status(400).json({ message: "Indiquez la date du service." });
+  const rule = await PersonnelReportInput.findOne({ restaurant, employee: null, profile: null, kind: "overtime", date: { $lte: req.query.date },
+    "values.plannedPause": { $exists: true } })
+    .sort({ date: -1 }).select("values.plannedPause").lean();
+  res.set("Cache-Control", "private, no-store");
+  return res.json({ plannedPause: rule?.values?.plannedPause ?? null });
+}));
 
 router.get(`${planningActionsPath}/meal-proposal`, planningManager(async (req, res, restaurant, roster) => {
   const { employeeId, shiftId } = req.query;

@@ -15,7 +15,8 @@ const contractFields = ["contractEnd", "archiveNote", "hourlyRate", "grossSalary
 const variableFields = ["bonus", "bonusLabel", "advance", "advanceLabel"];
 const leaveFields = ["previousAcquired", "previousUsed", "previousBalance", "currentAcquired", "currentUsed", "currentBalance", "leaveAvailable"];
 const reportInputScopes = { contract: "fixed", variables: "month", meals: "day", rules: "month", leave: "day", overtime: "week",
-  clockRules: "day", leaveRules: "fixed", hoursRules: "fixed", absenceRules: "fixed", amendment: "day", hoursEntry: "day", annual: "day" };
+  clockRules: "day", leaveRules: "fixed", hoursRules: "fixed", absenceRules: "fixed", amendment: "day", hoursEntry: "day", restEntry: "day", annual: "day",
+  dayForfait: "day", dayEntry: "day", restRule: "day", holidayRight: "day", extraEngagement: "day" };
 const restaurantInputKinds = ["rules", "overtime", "leaveRules", "hoursRules", "absenceRules", "clockRules"];
 const clockTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
@@ -131,7 +132,7 @@ function indexReportInputs(inputs) {
     if (versionedCollectiveKinds.includes(item.kind)) continue;
     const key = String(item.profile);
     if (!profiles.has(key)) profiles.set(key, { contract: {}, variables: [], meals: new Map(), leave: new Map(), skelloLeave: new Set(),
-      amendment: [], hoursEntry: [], annual: [], historicalWork: [], historicalLate: [] });
+      amendment: [], hoursEntry: [], restEntry: [], restRule: [], holidayRight: [], extraEngagement: [], annual: [], dayForfait: [], dayEntry: [], historicalWork: [], historicalLate: [] });
     const profile = profiles.get(key);
     if (item.kind === "contract") {
       profile.contract = item.values;
@@ -143,12 +144,13 @@ function indexReportInputs(inputs) {
       profile.leave.set(item.date, item.values);
       if (item.source === "skello") profile.skelloLeave.add(item.date);
     }
-    if (["amendment", "hoursEntry", "annual", "historicalWork", "historicalLate"].includes(item.kind)) profile[item.kind].push(item);
+    if (["amendment", "hoursEntry", "restEntry", "restRule", "holidayRight", "extraEngagement", "annual", "dayForfait", "dayEntry", "historicalWork", "historicalLate"].includes(item.kind)) profile[item.kind].push(item);
   }
   const descending = (first, second) => second.date.localeCompare(first.date);
   for (const profile of profiles.values()) {
     profile.amendment.sort(descending);
     profile.annual.sort(descending);
+    profile.restRule.sort(descending);
   }
   return { profiles, rules: rules.sort(descending), overtime: overtime.sort(descending),
     ...Object.fromEntries(versionedCollectiveKinds.map((kind) => [kind, ruleVersions(inputs, kind)])) };
@@ -296,5 +298,12 @@ function calculateReportMeals({ days, filters, rules, taken, openingHours, start
   return { values, mealDays };
 }
 
+function planningHourlyCost(contract, employerChargesPercent) {
+  if (employerChargesPercent == null || !contract) return null;
+  const { hourlyRate, grossSalary, monthlyContractHours } = contract;
+  const hourlyBase = hourlyRate > 0 ? hourlyRate : grossSalary > 0 && monthlyContractHours > 0 ? grossSalary / monthlyContractHours : null;
+  return hourlyBase === null ? null : hourlyBase * (1 + employerChargesPercent / 100);
+}
+
 module.exports = { validInputDate, validateValues, indexReportInputs, updateMonthlyVariables, calculateReportMeals, restaurantInputKinds,
-  usesOptionalMealAmount, withStoredMealAmount };
+  usesOptionalMealAmount, withStoredMealAmount, planningHourlyCost };

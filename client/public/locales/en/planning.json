@@ -1,5 +1,11 @@
 {
+  "cost": {
+    "total": "Estimated employer cost · {{amount}} (shifts starting this week, excluding premiums)",
+    "unavailable": "Estimated employer cost is unavailable for the displayed shifts. Check the pay details."
+  },
   "counters": {
+    "dayForfait": "Annual working-day agreement",
+    "dayForfaitRemaining": "Working days remaining: {{count}}",
     "toggle": "Counters",
     "loading": "Loading counters…",
     "error": "Unable to load counters.",
@@ -169,6 +175,7 @@
     "removeShift": "Remove shift {{number}}",
     "breakMinutes": "Break (minutes)",
     "netDuration": "Net duration",
+    "applySuggestedBreak": "Schedule a {{minutes}} min break",
     "shiftPost": "Shift position",
     "notes": "Notes",
     "invalidBreak": "Enter a whole number of minutes shorter than the shift.",

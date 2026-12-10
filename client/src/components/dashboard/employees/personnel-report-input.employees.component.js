@@ -17,6 +17,10 @@ const criterionFields = Object.entries(mealCriterionLabels).map(([key, label]) =
   [key, label, ["start", "end"].includes(key) ? "time" : "number"]);
 const clockDefaults = { enabled: false, earlyIn: "clocked", lateIn: "clocked", earlyOut: "clocked",
   lateOut: "clocked", roundMinutes: 0, pause: "plannedFallback" };
+const restCounters = { rttDays: "RTT (jours)", rttHours: "RTT (heures)", nightHours: "Repos de nuit (heures)", nightDays: "Repos de nuit (jours)",
+  holidayDays: "Jours fériés garantis (jours)" };
+const restMovements = { opening: "Reprendre un solde", credit: "Créditer un droit", used: "Consommer ou compenser un droit", adjust: "Ajuster le solde" };
+const forfaitRestTypes = { weekly: "Repos hebdomadaire", holiday: "Jour férié", rtt: "Repos du forfait", other: "Autre repos" };
 const fieldsByKind = {
   clockRules: [["enabled", "Activer ces règles pour les prochains pointages", "checkbox"],
     ["earlyIn", "En cas d’arrivée en avance", clockSources], ["lateIn", "En cas d’arrivée en retard", clockSources],
@@ -34,7 +38,8 @@ const fieldsByKind = {
   ],
   meals: [["taken", "Repas pris sur place (nombre)", "number"]],
   amendment: [
-    ["weeklyHours", "Nouveau volume par semaine (h)", "number"], ["until", "Jusqu’au inclus, si temporaire", "date"],
+    ["weeklyHours", "Nouveau volume par semaine (h)", "number"], ["hourlyRate", "Nouveau taux horaire brut (€)", "number"],
+    ["until", "Jusqu’au inclus, si temporaire", "date"],
     ["label", "Libellé de l’avenant", "text"],
   ],
   annual: [
@@ -47,6 +52,22 @@ const fieldsByKind = {
       recover: "Transférer vers le repos compensateur", consumeRecovery: "Déduire du repos compensateur" }],
     ["hours", "Heures à enregistrer", "number"], ["title", "Motif du mouvement", "text"],
   ],
+  restEntry: [["counter", "Droit suivi", restCounters], ["operation", "Mouvement", restMovements],
+    ["quantity", "Quantité dans l’unité du droit", "number"], ["title", "Motif du mouvement", "text"]],
+  restRule: [["rttDays", "RTT acquis par mois complet (jours)", "number"], ["rttHours", "RTT acquis par mois complet (heures)", "number"],
+    ["useRttAbsences", "Déduire les absences RTT approuvées du compteur en jours", "checkbox"],
+    ["nightMode", "Acquisition du repos de nuit HCR", { hcrHourly: "1 % des heures validées, clôture trimestrielle",
+      hcrAnnual: "2 jours par an, temps plein présent toute l’année" }]],
+  holidayRight: [["outcome", "Situation du jour férié", { worked: "Travaillé, droit à régulariser", rest: "Repos habituel, droit à régulariser",
+    paidOff: "Chômé et payé", settled: "Compensation déjà accordée", cancelled: "Annuler la qualification" }],
+    ["quantity", "Droit retenu en jours", "number"], ["settledOn", "Date de la compensation", "date"]],
+  extraEngagement: [["reference", "Référence de la vacation", "text"], ["end", "Fin de la vacation", "date"],
+    ["hourlyRate", "Taux horaire contractuel (€)", "number"], ["gross", "Rémunération brute totale de la vacation (€)", "number"],
+    ["hcr", "Appliquer l’indemnité de congés HCR (10 %)", "checkbox"]],
+  dayForfait: [["end", "Fin de la période", "date"], ["target", "Nombre de jours prévu au forfait", "number"],
+    ["initialized", "Début du suivi dans Gusto", "date"], ["opening", "Jours déjà travaillés avant le suivi", "number"]],
+  dayEntry: [["worked", "Jours travaillés", "number"], ["absent", "Jours d’absence", "number"],
+    ["rest", "Jours de repos", "number"], ["restType", "Qualification du repos", forfaitRestTypes]],
   hoursRules: [
     ["start", "Premier lundi de suivi du compteur", "date"], ["enhanced", "Ajouter les majorations au solde d’heures", "checkbox"],
   ],
@@ -61,14 +82,25 @@ const fieldsByKind = {
 const titles = {
   contract: "Rémunération et contrat", variables: "Primes et avances", meals: "Repas pris sur place",
   ...hrFamilies,
-  leave: "Reprendre les soldes de congés", amendment: "Modifier les heures prévues au contrat",
+  leave: "Reprendre les soldes de congés", amendment: "Renseigner un avenant au contrat",
   hoursEntry: "Ajuster le compteur d’heures", annual: "Suivi annuel des heures (annualisation)",
+  restEntry: "Saisir un droit individuel",
+  restRule: "Acquisition des RTT et repos de nuit",
+  holidayRight: "Qualifier un jour férié garanti",
+  extraEngagement: "Renseigner une vacation d’Extra",
+  dayForfait: "Enregistrer un forfait en jours", dayEntry: "Déclarer une journée ou demi-journée",
 };
 const payrollHelp = {
   contract: "Renseignez le salaire mensuel brut, le taux horaire, le volume mensuel, le transport ainsi que la date de fin et la note d’archivage. Ces données alimentent le rapport RH. Le bulletin de paie se prépare séparément.",
-  amendment: "Enregistrez un nouveau volume horaire hebdomadaire. Les calculs et les rapports utilisent ce volume à partir de la date d’effet, jusqu’à la date de fin si l’avenant est temporaire.",
+  amendment: "Renseignez le volume horaire hebdomadaire ou le taux horaire brut qui change à la date d’effet.",
   hoursEntry: "Les mouvements datés mettent à jour le compteur individuel ou le solde de repos. La règle commune reste dans Règles RH du restaurant.",
   annual: "Utilisez ce suivi pour un salarié dont les heures se comptent sur un cycle annuel. Reprenez l’objectif et les dates figurant dans l’accord applicable.",
+  restEntry: "Reprenez d’abord le solde du salarié dans l’unité du droit applicable. Saisissez ensuite les droits validés, consommés ou compensés. Le Rapport RH totalise les mouvements saisis.",
+  restRule: "Activez la règle à la date d’éligibilité du salarié. Les RTT fixes s’acquièrent pour les mois complets selon l’accord. Le repos de nuit HCR s’applique aux salariés dont le statut de travailleur de nuit a été vérifié. Saisissez séparément le solde d’ouverture et les prises.",
+  holidayRight: "Sélectionnez un jour garanti après vérification de l’ancienneté, du contrat et du calendrier. Le rapport déduit une compensation à la date où elle a été accordée. Le 1er Mai suit ses propres règles.",
+  extraEngagement: "Renseignez le contrat de vacation et son brut total établi. En HCR, le rapport applique 10 % à cette assiette une fois la vacation terminée. Les services et leurs heures restent dans le Planning et la Pointeuse.",
+  dayForfait: "Indiquez les dates et le nombre de jours prévus par la convention individuelle, avec le prorata validé si nécessaire. Le plafond de référence est de 218 jours, journée de solidarité comprise. Les jours travaillés au-delà de ce plafond se déclarent aux dates travaillées.",
+  dayEntry: "Reprenez la déclaration du salarié en journées ou demi-journées. Saisissez les jours travaillés, d’absence et de repos. Le total déclaré sur une date peut aller jusqu’à un jour.",
   leave: "Reprenez les soldes de congés existants, par exemple lors du passage à Gusto. Le solde saisi à la date choisie sert de point de départ au suivi.",
 };
 const fixedKinds = ["contract"];
@@ -132,7 +164,8 @@ const individualDescriptions = {
   },
   amendment: {
     weeklyHours: "Ce volume remplace celui de la fiche pendant la durée de l’avenant.",
-    until: "Le volume précédent s’applique de nouveau le lendemain. Laissez vide pour un changement sans date de fin.",
+    hourlyRate: "Ce taux apparaît avec ses dates dans la fiche individuelle Excel.",
+    until: "Les valeurs précédentes s’appliquent de nouveau le lendemain. Laissez vide pour un changement sans date de fin.",
     label: "Facultatif. Exemple « Passage temporaire à 30 h ».",
   },
   hoursEntry: {
@@ -275,9 +308,11 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
     const controller = new AbortController();
     axios.get(url, { signal: controller.signal }).then(({ data }) => {
       if (controller.signal.aborted) return;
-      const defaults = kind === "clockRules" ? clockDefaults : kind === "overtime" ? overtimeDefaults : kind === "leaveRules" ? leaveDefaults :
-        kind === "annual" ? { initialized: date, opening: 0, includeSunday: true } :
-          kind === "hoursEntry" ? { operation: "adjust" } : {};
+      const defaults = kind === "clockRules" ? clockDefaults : kind === "overtime" ? overtimeDefaults : kind === "leaveRules" ? leaveDefaults : {
+        annual: { initialized: date, opening: 0, includeSunday: true }, hoursEntry: { operation: "adjust" },
+        restEntry: { operation: "opening" }, dayForfait: { end: annualCycleEnd(date), initialized: date, opening: 0 },
+        dayEntry: { worked: 0, absent: 0, rest: 0 }, holidayRight: { quantity: 1 }, extraEngagement: { end: date },
+      }[kind] || {};
       initialDraft.current = { ...defaults, ...data.values };
       setDraft(initialDraft.current);
       setRevision(data.revision);
@@ -324,6 +359,14 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
       }));
       if (absenceField) values[absenceField] = draft[absenceField] || [];
       if (requiredWeekdays) values.weekdays = weekdays;
+      if (kind === "dayEntry" && !values.rest) values.restType = null;
+      if (kind === "holidayRight" && values.outcome === "cancelled") values.quantity = 0;
+      if (kind === "holidayRight" && values.outcome !== "settled") values.settledOn = null;
+      if (kind === "overtime" && onPropose) {
+        for (const field of ["plannedPause", "employerChargesPercent"]) {
+          if (Object.hasOwn(draft, field)) values[field] = draft[field];
+        }
+      }
       if (kind === "absenceRules") {
         values.categories = Object.fromEntries(Object.entries(draft.categories || {}).map(([key, row]) =>
           [key, { payer: row.payer || null, meal: row.meal == null || row.meal === "" ? null : Number(row.meal) }]));
@@ -376,10 +419,11 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
 
   function renderFields(items, compact = false) {
     return items.filter(Boolean).map(([key, originalLabel, type]) => {
+      if (key === "settledOn" && draft.outcome !== "settled") return null;
       const label = key === "enabled" ? (kind === "clockRules" ? "Personnaliser les heures retenues à partir des pointages" : "Calculer les tranches par semaine")
         : hrFieldLabels[key] || originalLabel;
       const cards = typeof type === "object" && hrOptionDetails[key];
-      const isRequired = !["mode", "paidLeaveDays", "planningAttribution"].includes(key);
+      const isRequired = key === "restType" ? Number(draft.rest) > 0 : !["mode", "paidLeaveDays", "planningAttribution", "nightMode"].includes(key);
       const shortLabel = compact && ({ firstEnd: "Jusqu’à (h)", secondEnd: "Jusqu’à (h)", firstRate: "Taux (%)",
         secondRate: "Taux (%)", lastRate: "Taux (%)", complementFirstRate: "Taux (%)", complementLastRate: "Taux (%)" })[key];
       return <div key={key} data-hr-input={key} className={`min-w-0 scroll-mt-24 ${cards || type === "checkbox" ? "col-span-full" : ""}`}>
@@ -399,19 +443,24 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
             <select className={control} disabled={disabled} value={draft[key] ?? ""}
               required={isRequired} onChange={(event) => setDraft((current) => ({
                 ...current, ...(["workdays", "unit"].includes(key) && { weekdays: null }), [key]: event.target.value }))}>
-              <option value="">{key === "mode" ? "Calcul des repas désactivé" : key === "paidLeaveDays" ? hrOptions.planningLeaveDays
+              <option value="">{key === "nightMode" ? "Acquisition manuelle" : key === "mode" ? "Calcul des repas désactivé" : key === "paidLeaveDays" ? hrOptions.planningLeaveDays
                 : key === "planningAttribution" ? hrOptions.splitAtMidnight : "Choisir une option"}</option>
               {Object.entries(type).map(([value, option]) => <option key={value} value={value}>{option}</option>)}
             </select>
           ) : (
             <input aria-label={shortLabel ? label : undefined} className={control} type={type} disabled={disabled} value={draft[key] ?? ""}
-              required={["quantity", "hours"].includes(key) || (key === "amount" && draft.mode === "basket") ||
+              required={["quantity", "hours", "settledOn"].includes(key) || ["dayEntry", "dayForfait"].includes(kind) || (kind === "restEntry" && key === "title") ||
+                (kind === "extraEngagement" && ["reference", "end"].includes(key)) ||
+                (key === "amount" && draft.mode === "basket") ||
                 (kind === "overtime" && type === "number" && !optionalRates.includes(key))}
               min={type === "number" && !["advance", "currentBalance", "leaveAvailable"].includes(key) &&
+                !(kind === "restEntry" && key === "quantity" && draft.operation === "adjust") &&
                 !(key === "hours" && ["adjust", "reset"].includes(draft.operation)) ? 0 : undefined}
-              max={key === "advance" ? 0 : undefined}
-              step={type === "number" ? ["quantity", "taken"].includes(key) ? 1 : "0.01" : undefined}
-              maxLength={type === "text" ? 300 : undefined}
+              max={key === "advance" ? 0 : kind === "dayEntry" && type === "number" ? 1 :
+                kind === "dayForfait" && key === "target" ? 218 : undefined}
+              step={type === "number" ? ["dayEntry", "dayForfait", "holidayRight"].includes(kind) ? 0.5 :
+                kind !== "restEntry" && ["quantity", "taken"].includes(key) ? 1 : "0.01" : undefined}
+              maxLength={type === "text" ? kind === "restEntry" ? 120 : 300 : undefined}
               onChange={(event) => setDraft((current) => ({ ...current, [key]: event.target.value }))} />
           )}
         </label>}
@@ -559,6 +608,11 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
       {kind === "hoursEntry" && draft.entries?.length > 0 && <ul className="grid gap-1 rounded-lg bg-lightGrey p-3 text-sm">
         {draft.entries.map((entry, index) => <li key={`${entry.at || ""}:${index}`}>
           {hourMovements[entry.operation]} · {entry.hours} h{entry.title ? ` · ${entry.title}` : ""}
+        </li>)}
+      </ul>}
+      {kind === "restEntry" && draft.entries?.length > 0 && <ul className="grid gap-1 rounded-lg bg-lightGrey p-3 text-sm">
+        {draft.entries.map((entry, index) => <li key={`${entry.at || ""}:${index}`}>
+          {restCounters[entry.counter]} · {restMovements[entry.operation]} · {entry.quantity} · {entry.title}
         </li>)}
       </ul>}
       {kind === "rules" && draft.basis === "service" && draft.mode !== "basket" &&
@@ -755,9 +809,12 @@ export default function PersonnelReportInputDialog({ kind, baseUrl, employeeName
           </select>
         </label> : !fixed && <label className="grid min-w-0 gap-1 text-sm font-medium">
           {monthInput ? "Mois de paie" : kind === "annual" ? "Début de la période de 12 mois" :
-            kind === "hoursEntry" ? "Date du mouvement" : kind === "amendment" ? "Date d’effet" : "Solde à reprendre au"}
+            ["hoursEntry", "restEntry"].includes(kind) ? "Date du mouvement" : kind === "dayEntry" ? "Date déclarée" :
+              kind === "dayForfait" ? "Début du forfait" : kind === "holidayRight" ? "Date du jour férié" :
+                kind === "extraEngagement" ? "Début de la vacation" : ["amendment", "restRule"].includes(kind) ? "Date d’effet" : "Solde à reprendre au"}
           <input className={control} disabled={busy || balanceLookup === "pending"} type={monthInput ? "month" : "date"} value={date}
-            min={monthInput ? from?.slice(0, 7) : undefined} max={monthInput ? to?.slice(0, 7) : undefined}
+            min={monthInput ? from?.slice(0, 7) : undefined} max={monthInput ? to?.slice(0, 7) :
+              ["restEntry", "dayEntry", "holidayRight"].includes(kind) ? today : undefined}
             onChange={(event) => changeDate(event.target.value)} />
         </label>}
         {balanceLookup === "pending" && <p role="status" className="text-sm">Recherche du dernier solde enregistré…</p>}

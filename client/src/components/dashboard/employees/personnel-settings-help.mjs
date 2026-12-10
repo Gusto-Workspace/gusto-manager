@@ -2,7 +2,9 @@ import { hrExamples } from "./hr-rule-help.mjs";
 
 export const settingsHelp = {
   convention: "HCR préremplit les tranches de majoration et les références de congés. Vérifiez les valeurs avant d’enregistrer.",
-  workdays: "Si le contrat ne précise pas les jours travaillés, Gusto répartit les heures hebdomadaires sur ces jours pour valoriser les absences.",
+  workdays: "Ces jours servent à répartir les heures contractuelles sur la semaine et à valoriser les absences. Le réglage s’applique à l’établissement. L’unité de décompte des congés se règle dans Compteurs.",
+  plannedPause: "Le Planning propose une pause lorsque la durée d’un nouveau service atteint le seuil. Le planificateur choisit de l’ajouter. Une pause déjà saisie et au moins aussi longue reste en place. Les pauses pointées restent visibles dans la Pointeuse.",
+  employerCharges: "Le Planning utilise ce pourcentage pour estimer le coût chargé des heures prévues. La base est le taux brut renseigné ou le salaire mensuel divisé par son volume déclaré. Laissez vide pour masquer l’estimation.",
   paidBreaks: "Activé, la pause retenue reste comprise dans les heures à rémunérer. Désactivé, elle est déduite. La pause pointée reste visible.",
   lateArrival: "Pour une arrivée en retard, la Pointeuse peut proposer l’heure pointée ou l’heure du planning. Validez l’heure retenue avant son utilisation dans le Rapport RH.",
   overtime: "Les tranches calculent les heures supplémentaires et complémentaires dans le Rapport RH. Sans règle enregistrée, le rapport laisse les majorations à renseigner.",
@@ -10,6 +12,7 @@ export const settingsHelp = {
   fullTime: "Les heures supplémentaires sont les heures effectuées au-delà de la durée légale du travail par un salarié à temps plein. Gusto applique les tranches hebdomadaires et les taux affichés ici.",
   partTime: "Les heures complémentaires concernent les salariés à temps partiel qui travaillent au-delà du volume prévu par leur contrat. La première tranche se calcule en pourcentage de ce volume.",
   structural: "Les heures supplémentaires structurelles sont les heures supplémentaires régulièrement prévues dans le contrat du salarié.",
+  structuralProration: "Gusto répartit les heures structurelles de chaque semaine sur les jours de travail de référence et additionne les parts des jours compris dans la période.",
   night: "Gusto compte les heures dans cette plage. Saisissez un taux pour calculer la majoration, ou 0 pour suivre uniquement le volume.",
   sunday: "Le taux s’applique aux heures du dimanche. Laissez vide si le taux reste à déterminer.",
   holiday: "Activé, le Rapport RH compte les heures des jours fériés. Saisissez un taux pour les majorer. Désactivé, ce calcul est masqué.",

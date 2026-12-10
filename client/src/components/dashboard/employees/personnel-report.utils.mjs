@@ -122,7 +122,7 @@ export const reportGroupLabels = {
 const reportLabels = {
   payrollCode: "Matricule de paie", contractType: "Type de contrat", post: "Poste",
   contractStart: "Début du contrat", contractEnd: "Fin du contrat", archiveNote: "Note sur le contrat",
-  monthlyHours: "Heures mensuelles déclarées pour la paie (h)", hourlyRate: "Taux horaire brut de base (€)", grossSalary: "Salaire mensuel brut (€)",
+  monthlyHours: "Heures mensuelles déclarées pour la paie (h)", grossSalary: "Salaire mensuel brut (€)",
   planned: "Heures prévues après pause", draft: "Dont planning non publié", plannedBreak: "Pauses planifiées (h)",
   referencePause: "Pauses des services retenus (h)", gross: "Heures pointées avant pause", clockBreak: "Pauses pointées",
   worked: "Heures pointées après pause", paidBreak: "Pauses déduites", paid: "Heures retenues pour la paie",

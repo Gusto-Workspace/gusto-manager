@@ -48,8 +48,8 @@ const {
   buildWorkbookBuffer,
 } = require("../services/excel/render-time-clock-export-workbook.service");
 const { buildPersonnelReport, validateReportFilters, listWeeks } = require("../services/employees/personnel-report.service");
-const { validInputDate, validateValues, restaurantInputKinds, indexReportInputs } = require("../services/employees/personnel-report-pay.service");
-const { versionedCollectiveKinds, ruleAt } = require("../services/employees/personnel-report-rule-dates.service");
+const { validInputDate, validateValues, restaurantInputKinds, indexReportInputs, planningHourlyCost } = require("../services/employees/personnel-report-pay.service");
+const { versionedCollectiveKinds, ruleAt, overtimePlanningField } = require("../services/employees/personnel-report-rule-dates.service");
 const { HrConfigurationError } = require("../services/employees/hr-configuration-format.service");
 const { readMealRules, clockMealProposal, mealRuleAt, mealEligible, validTaken } = require("../services/employees/taken-meals.service");
 const { previewLeaveBackfill, applyLeaveBackfill } = require("../services/employees/hr-leave-backfill.service");
@@ -371,6 +371,9 @@ async function loadPersonnelReport(restaurant, restaurantId, filters, { detail, 
       { kind: "overtime", date: { $lte: weeks.at(-1).from } },
       { kind: { $in: versionedCollectiveKinds }, date: { $lte: weeks.at(-1).to } },
       { kind: { $in: ["amendment", "hoursEntry", "annual"] }, date: { $lte: weeks.at(-1).to } },
+      { kind: { $in: ["restEntry", "restRule", "holidayRight", "dayEntry"] }, date: { $lte: to } },
+      { kind: "dayForfait", date: { $lte: weeks.at(-1).to } },
+      { kind: "extraEngagement", date: { $lte: weeks.at(-1).to } },
       { kind: "variables", date: { $gte: from.slice(0, 7), $lte: to.slice(0, 7) } },
       { kind: "meals", date: { $gte: from, $lte: to } },
       { kind: "historicalLate", date: { $gte: from, $lte: to } },
@@ -451,15 +454,18 @@ router.get(`${reportPath}/planning-targets`, authenticateToken, requirePersonnel
     const to = addDaysToDateKey(from, 6);
     const [staff, inputs] = await Promise.all([
       EmployeeModel.find(workforceRoster(restaurantId, req.personnelReportRestaurant))
-        .select("dateOnPost restaurantProfiles._id restaurantProfiles.restaurant restaurantProfiles.snapshot.dateOnPost restaurantProfiles.employment").lean(),
+        .select("dateOnPost +historicalImport restaurantProfiles._id restaurantProfiles.restaurant restaurantProfiles.snapshot.dateOnPost restaurantProfiles.employment").lean(),
       PersonnelReportInput.find({ restaurant: restaurantId, $or: [
         { kind: "contract" }, { kind: "overtime", date: { $lte: from } }, { kind: "amendment", date: { $lte: to } },
         { kind: "hoursRules", date: { $lte: from } }, { kind: "annual", date: { $lte: to } },
-      ] }).select("kind profile date values").lean(),
+        { kind: "dayForfait", date: { $lte: to }, "values.end": { $gte: from } },
+        { kind: "extraEngagement", date: { $lte: to }, "values.end": { $gte: from } },
+      ] }).select("kind profile date values skelloEffectiveDates").lean(),
     ]);
     const { profiles, overtime, hoursRules } = indexReportInputs(inputs);
     const hourCounter = ruleAt(hoursRules, from)?.values;
     const rule = overtime[0]?.values;
+    const employerChargesPercent = overtimePlanningField(overtime, "employerChargesPercent", from) ?? null;
     const weekdays = [...(rule?.weekdays || Array.from({ length: rule?.workdays || 5 }, (_, index) => index + 1))].sort((a, b) => a - b);
     const targets = {};
     for (const employee of staff) {
@@ -470,21 +476,38 @@ router.get(`${reportPath}/planning-targets`, authenticateToken, requirePersonnel
       const amendments = info?.amendment || [];
       const scoped = member?.snapshot?.dateOnPost;
       const start = scoped === undefined ? employee.dateOnPost : scoped;
+      const contractStart = start && toLocalDateKey(start);
+      const contractEnd = info?.contract?.contractEnd;
       const weeklyHours = effectiveContract(amendments, base, to) || null;
+      const isExtra = employment?.contractType?.trim().toLowerCase() === "extra";
+      const hasVacation = Boolean(info?.extraEngagement?.length);
+      const isDayForfait = Boolean(info?.dayForfait?.length);
+      const hasAnnualCycle = info?.annual?.some((record) => {
+        const period = annualPeriod(record);
+        return period.target && period.initialized <= to && period.end >= from;
+      });
+      const canEstimate = employerChargesPercent !== null && contractStart && contractStart <= from && (!contractEnd || contractEnd >= to) &&
+        !employee.historicalImport && !isExtra && !hasVacation && !hasAnnualCycle && !isDayForfait &&
+        ["week", "month"].includes(employment?.contractualUnit);
+      const contract = canEstimate && Object.fromEntries(Object.entries(info?.contract || {}).filter(([field]) =>
+        !info.contractEffectiveDates?.[field] || info.contractEffectiveDates[field] <= from));
+      const hourlyCosts = new Set();
+      if (contract) {
+        for (let date = from; date <= to; date = addDaysToDateKey(date, 1)) {
+          const hourlyRate = effectiveContract(amendments, contract.hourlyRate, date, "hourlyRate");
+          hourlyCosts.add(planningHourlyCost({ ...contract, hourlyRate }, employerChargesPercent));
+        }
+      }
       targets[String(employee._id)] = {
-        minutes: planningContractTarget({ from, base, start: start ? toLocalDateKey(start) : null,
-          end: info?.contract?.contractEnd, amendments, weekdays }),
-        weeklyHours,
-        hasCounter: Boolean((hourCounter?.start && hourCounter.start <= from && weeklyHours > 0 &&
-          employment?.contractType?.toLowerCase() !== "extra" && start && toLocalDateKey(start) <= to &&
-          (!info?.contract?.contractEnd || info.contract.contractEnd >= from)) ||
-          info?.annual?.some((record) => {
-            const period = annualPeriod(record);
-            return period.target && period.initialized <= to && period.end >= from;
-          })),
+        minutes: isDayForfait || isExtra ? null : planningContractTarget({ from, base, start: contractStart || null, end: contractEnd, amendments, weekdays }),
+        weeklyHours: isDayForfait ? null : weeklyHours,
+        isDayForfait,
+        hasCounter: isDayForfait || Boolean((hourCounter?.start && hourCounter.start <= from && weeklyHours > 0 &&
+          !isExtra && contractStart && contractStart <= to && (!contractEnd || contractEnd >= from)) || hasAnnualCycle),
+        ...(employerChargesPercent !== null && { hourlyCost: hourlyCosts.size === 1 ? [...hourlyCosts][0] : null }),
       };
     }
-    return res.json({ targets });
+    return res.json({ targets, employerChargesPercent });
   } catch (error) {
     return next(error);
   }
@@ -536,16 +559,19 @@ async function reportInputHandler(req, res, next) {
     }
     const values = validateValues(kind, req.body?.values, date);
     const revision = req.body?.revision;
+    const movement = ["hoursEntry", "restEntry"].includes(kind);
+    const today = toLocalDateKey(new Date());
     if (!values || !Number.isSafeInteger(revision) || revision < 0 ||
-        (kind === "meals" && date > toLocalDateKey(new Date()))) {
+        (["meals", "restEntry", "holidayRight", "dayEntry"].includes(kind) && date > today) ||
+        (kind === "holidayRight" && values.settledOn > today)) {
       return res.status(400).json({ message: "Vérifiez les valeurs et la date saisies." });
     }
     const update = {
       $setOnInsert: { restaurant: restaurantId, employee: employeeId, profile, kind, date },
-      $set: { updatedBy: String(req.user.id), ...(kind === "hoursEntry" ? {} : { values }) },
+      $set: { updatedBy: String(req.user.id), ...(movement ? {} : { values }) },
       $inc: { revision: 1 },
       ...(kind === "leave" && { $unset: { source: 1 } }),
-      ...(kind === "hoursEntry" && { $push: { "values.entries": { ...values, at: new Date() } } }),
+      ...(movement && { $push: { "values.entries": { ...values, at: new Date(), ...(kind === "restEntry" && { actor: String(req.user.id) }) } } }),
     };
     if (kind === "contract" && revision > 0) {
       const existing = await PersonnelReportInput.findOne({ _id: id, revision }).select("values skelloEffectiveDates").lean();
@@ -562,6 +588,24 @@ async function reportInputHandler(req, res, next) {
         restaurantProfiles: { $elemMatch: { _id: profile, restaurant: restaurantId, archivedAt: null } },
       }, { $inc: { __v: 1 } }, { session });
       if (!active.matchedCount) return null;
+      if (kind === "dayForfait") {
+        const scope = { restaurant: restaurantId, profile };
+        if (await PersonnelReportInput.exists({ ...scope, kind, _id: { $ne: id },
+          date: { $lte: values.end }, "values.end": { $gte: date } }).session(session)) {
+          throw new HrConfigurationError("Les périodes de forfait en jours d’un salarié ne peuvent pas se chevaucher.", 422);
+        }
+        const current = revision > 0 && await PersonnelReportInput.findOne({ ...scope, _id: id, revision }).select("values").session(session).lean();
+        if (current && await PersonnelReportInput.exists({ ...scope, kind: "dayEntry",
+          date: { $gte: current.values.initialized, $lte: current.values.end },
+          $or: [{ date: { $lt: values.initialized } }, { date: { $gt: values.end } }],
+        }).session(session)) {
+          throw new HrConfigurationError("Les nouvelles dates excluent des journées déjà déclarées.", 409);
+        }
+      }
+      if (kind === "dayEntry" && !await PersonnelReportInput.exists({ restaurant: restaurantId, profile, kind: "dayForfait",
+        date: { $lte: date }, "values.initialized": { $lte: date }, "values.end": { $gte: date } }).session(session)) {
+        throw new HrConfigurationError("Enregistrez une période de forfait couvrant cette date avant la déclaration.", 422);
+      }
       return saveInput(session);
     });
     if (!saved) return res.status(409).json({ message: "Ces données ont changé. Rechargez-les avant d’enregistrer." });

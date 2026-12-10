@@ -1,5 +1,11 @@
 {
+  "cost": {
+    "total": "Coût chargé estimé · {{amount}} (services commençant dans la semaine, hors majorations)",
+    "unavailable": "Coût chargé estimé indisponible pour les services affichés. Vérifiez les données de rémunération."
+  },
   "counters": {
+    "dayForfait": "Forfait en jours",
+    "dayForfaitRemaining": "Jours restant au forfait : {{count}}",
     "toggle": "Compteurs",
     "loading": "Chargement des compteurs…",
     "error": "Impossible de charger les compteurs.",
@@ -168,6 +174,7 @@
     "removeShift": "Retirer le shift {{number}}",
     "breakMinutes": "Pause (minutes)",
     "netDuration": "Durée nette",
+    "applySuggestedBreak": "Prévoir {{minutes}} min de pause",
     "shiftPost": "Poste du shift",
     "notes": "Notes",
     "invalidBreak": "La pause doit être un nombre entier de minutes inférieur à la durée du shift.",

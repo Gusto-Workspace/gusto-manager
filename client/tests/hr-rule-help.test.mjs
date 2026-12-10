@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { hrExamples, hrRuleHelp } from "../src/components/dashboard/employees/hr-rule-help.mjs";
-import { overtimeHelpExamples } from "../src/components/dashboard/employees/personnel-settings-help.mjs";
+import { overtimeHelpExamples, settingsHelp } from "../src/components/dashboard/employees/personnel-settings-help.mjs";
 
 test("the six settings families share contextual help with the migration preview", () => {
   for (const family of ["rules", "overtime", "hoursRules", "absenceRules", "leaveRules", "clockRules"]) {
@@ -33,6 +33,7 @@ test("RH tooltips explain the configured overtime bands and monthly structural b
   assert.deepEqual(standard.fullTime, { base: 2100, worked: 2520, bands: [[240, 10], [180, 20], [0, 50]] });
   assert.deepEqual(standard.partTime, { base: 1200, worked: 1440, bands: [[120, 10], [120, 25]] });
   assert.deepEqual(standard.structural, { base: 2100, contract: 2340, weekly: 240, monthly: 1040 });
+  assert.match(settingsHelp.structuralProration, /répartit.*jours de travail de référence.*jours compris dans la période/);
 
   const custom = overtimeHelpExamples({ ...hcr, firstEnd: 37, secondEnd: 40, firstRate: 15, complementBand: 15 });
   assert.deepEqual(custom.fullTime.bands, [[120, 15], [180, 20], [120, 50]]);
