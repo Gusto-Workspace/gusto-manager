@@ -4,12 +4,12 @@ import { useForm } from "react-hook-form";
 import axios from "axios";
 import { useTranslation } from "next-i18next";
 import { jwtDecode } from "jwt-decode";
+import { UserRound } from "lucide-react";
 import { AvatarSvg } from "@/components/_shared/_svgs/_index";
 
 export default function GeneralFormSettingsComponent({
   role,
   userData,
-  fetchUserData,
   restaurantContext,
 }) {
   const { t } = useTranslation("settings");
@@ -191,9 +191,9 @@ export default function GeneralFormSettingsComponent({
           localStorage.setItem("token", newToken);
           const decoded = jwtDecode(newToken);
           restaurantContext.setUserConnected(decoded);
+          restaurantContext.updateAccountProfile(decoded);
         }
         setSuccessMessage("Modifications effectuées");
-        fetchUserData();
       })
       .catch((error) => {
         const status = error.response?.status;
@@ -250,7 +250,7 @@ export default function GeneralFormSettingsComponent({
       <div className={cardCls}>
         {/* Header / badge */}
         <div className="flex items-center justify-between gap-2">
-          <span className={headerBadgeCls}>{t("titles.general")}</span>
+          <span className={`${headerBadgeCls} gap-2`}><UserRound size={14} aria-hidden="true" />{t("titles.general")}</span>
         </div>
 
         <form
