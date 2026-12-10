@@ -108,7 +108,7 @@ export default function DaysOffMySpaceComponent({ employeeId, restaurantId }) {
         })}
       </ul>}
       {dialog?.kind === "form" && <LeaveForm entry={dialog} people={[person]} categoryLabel={categoryLabel}
-        categories={Object.keys(frenchPlanning.absenceTypes)} selectedEmployeeId={person.id} personal endpoint={() => root}
+        restaurantId={restaurantId} selectedEmployeeId={person.id} personal endpoint={() => root}
         onSaved={(_id, data) => {
           if (Array.isArray(data)) setRequests(data);
           else if (data.leaveRequest) setRequests((current) => (current || []).map((item) => item._id === data.leaveRequest._id ? data.leaveRequest : item));

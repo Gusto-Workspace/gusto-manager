@@ -8,16 +8,16 @@ import { InputFields } from "../../employees/personnel-report-input.employees.co
 import { hrExamples, hrRuleHelp } from "../../employees/hr-rule-help.mjs";
 import frenchPlanning from "../../../../../public/locales/fr/planning.json";
 
-import { formatHrDate, formatHrMinutes, hrFamilies, hrFieldLabels, hrOptions, hrWeekdayLabels, mealAmountLabel, mealQuantityLabel } from "../../employees/hr-questionnaire.mjs";
+import { compatibleDate, formatHrDate, formatHrMinutes, hrFamilies, hrFieldLabels, hrOptions, hrWeekdayLabels, mealAmountLabel, mealQuantityLabel } from "../../employees/personnel-rule-fields.mjs";
 
 const outline = "rounded-xl border border-darkBlue/15 bg-white px-3 py-2 text-sm font-semibold hover:bg-darkBlue/5 disabled:opacity-50";
 const primary = "rounded-xl bg-blue px-3 py-2 text-sm font-semibold text-white hover:bg-blue/90 disabled:opacity-50";
 const families = hrFamilies;
 const statuses = { confirmed: "Prêt à appliquer", to_confirm: "À confirmer", unavailable: "Indisponible" };
-const actions = { apply: "À programmer", skipped: "En attente", unchanged: "Règle conservée", blocked: "À corriger" };
+const actions = { apply: "Prêt à appliquer", skipped: "En attente de confirmation", unchanged: "Règle conservée", blocked: "À corriger" };
 const actionColors = { apply: "bg-emerald-50 text-emerald-800", skipped: "bg-amber-50 text-amber-900",
   blocked: "bg-amber-50 text-amber-900", unchanged: "bg-slate-100 text-slate-700" };
-const names = { ...hrOptions.clockSource, ...hrOptions.pause, ...hrOptions.source, ...hrOptions.unit, ...hrOptions.mode, ...hrOptions.basis,
+const names = { ...hrOptions.clockSource, ...hrOptions.source, ...hrOptions.unit, ...hrOptions.mode, ...hrOptions.basis,
   shiftStart: hrOptions.planningAttribution };
 const payers = hrOptions.payers;
 const fieldLabel = (key, kind, values) => key === "amount" ? mealAmountLabel(values?.mode)
@@ -63,14 +63,7 @@ export function RuleValues({ values, kind }) {
 }
 
 const ignore = () => {};
-export function compatibleDate(kind, day) {
-  const date = new Date(`${day}T12:00:00Z`);
-  if (["overtime", "hoursRules"].includes(kind)) date.setUTCDate(date.getUTCDate() + (8 - date.getUTCDay()) % 7);
-  if (["rules", "leaveRules"].includes(kind) && date.getUTCDate() !== 1) date.setUTCMonth(date.getUTCMonth() + 1, 1);
-  return date.toISOString().slice(0, 10);
-}
-
-export function Comparison({ preview, minimum, busy, onDate, onReview }) {
+export function Comparison({ preview, minimum, busy, onDate, onReview, compact = false }) {
   const { observations = [], questions = [] } = preview;
   const firstDifference = preview.rules.find(({ action }) => action === "apply")?.kind;
   return <section aria-label="Comparaison des règles RH" className="min-w-0 space-y-3 max-midTablet:[overflow-wrap:anywhere]">
@@ -85,18 +78,20 @@ export function Comparison({ preview, minimum, busy, onDate, onReview }) {
       const changed = (field) => rule.values && JSON.stringify(previous?.[field]) !== JSON.stringify(rule.values[field]);
       const help = hrRuleHelp[kind];
       const examples = hrExamples[kind];
-      return <details open={kind === firstDifference} key={kind} className="rounded-xl border border-darkBlue/10 p-3">
+      return <details open={!compact && kind === firstDifference} key={kind} className="rounded-xl border border-darkBlue/10 p-3">
         <summary className="cursor-pointer text-sm font-semibold">{families[kind]}
           <span className={`ml-2 rounded-md px-2 py-0.5 text-xs ${actionColors[action]}`}>{actions[action]}</span>
           {action === "apply" && <span className="ml-2 text-xs font-normal text-darkBlue/70">À partir du {formatHrDate(effect)}</span>}
         </summary>
         <p className="mt-2 text-sm">{help.intro}</p>
-        <p className="mt-2 text-xs text-darkBlue/75">{statuses[rule.status]} · {rule.origin.system === "skello" ? "Skello" : "Gusto"} · {rule.origin.path} · {formatHrDate(rule.origin.consultedOn)}</p>
-        {rule.review && <p className="mt-1 text-sm">Validé pour Gusto le {formatHrDate(rule.review.on)} · {rule.review.reason}</p>}
+        {!compact && <>
+          <p className="mt-2 text-xs text-darkBlue/75">{statuses[rule.status]} · {rule.origin.system === "skello" ? "Skello" : "Gusto"} · {rule.origin.path} · {formatHrDate(rule.origin.consultedOn)}</p>
+          {rule.review && <p className="mt-1 text-sm">Validé pour Gusto le {formatHrDate(rule.review.on)} · {rule.review.reason}</p>}
+        </>}
         {rule.note && <p className="mt-1 text-sm">{rule.note}</p>}
         {reason && <p className="mt-1 text-sm">{reason}</p>}
         {!preserved && <label className="mt-2 grid gap-1 text-sm">Date d’effet · {families[kind]}
-          <input type="date" min={minimum} disabled={busy} value={effect} className="w-fit rounded-lg border border-darkBlue/20 px-2 py-1"
+          <input type="date" min={typeof minimum === "function" ? minimum(kind) : minimum} disabled={busy} value={effect} className="w-fit rounded-lg border border-darkBlue/20 px-2 py-1"
             onChange={(event) => { if (event.target.value && event.target.validity.valid) onDate(kind, event.target.value); }} />
           <span className="text-xs text-darkBlue/70">{help.date}</span>
         </label>}

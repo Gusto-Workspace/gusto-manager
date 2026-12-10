@@ -104,20 +104,30 @@ function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values:
   const cutoff = contractEnd && contractEnd < reportEnd ? civil(contractEnd) : reportDate;
   const accruedUntil = cutoff.toISODate() > asOf ? civil(asOf) : cutoff;
   const current = ruleAt(versions, accruedUntil.toISODate());
-  if (!current?.values.startMonth) return { balance: snapshots?.get(reportEnd), status: "unconfigured" };
-  if (!contractStart) return { status: "missingContract" };
-  const start = civil(contractStart);
-  const compatible = (version) => version?.values.startMonth === current.values.startMonth && version?.values.unit === current.values.unit;
+  const recorded = snapshots?.get(reportEnd);
+  if (!current?.values.startMonth) return { balance: recorded, status: "unconfigured" };
+  const start = contractStart ? civil(contractStart) : null;
   // A change of unit or a restarted accrual needs a new opening expressed in the new unit.
-  const epoch = versions.slice(versions.indexOf(current)).find((_, index, history) => !compatible(history[index + 1]));
-  const activation = civil([epoch.date, `${current.values.startMonth}-01`].sort().at(-1));
-  if (accruedUntil < activation || accruedUntil < start) return { balance: snapshots?.get(reportEnd), status: "outside" };
+  const history = versions.slice(versions.indexOf(current));
+  let epoch = current;
+  for (const previous of history.slice(1)) {
+    const bridge = previous.leaveBackfill;
+    const fromPrevious = bridge?.next === epoch.date && bridge.acquisition === epoch.values.startMonth &&
+      previous.values.referenceMonth === epoch.values.referenceMonth;
+    if (previous.values.unit !== epoch.values.unit || (!fromPrevious && previous.values.startMonth !== epoch.values.startMonth)) break;
+    epoch = previous;
+  }
+  const compatible = new Set(history.slice(0, history.indexOf(epoch) + 1));
+  const activation = civil([epoch.date, `${epoch.values.startMonth}-01`].sort().at(-1));
+  if (accruedUntil < activation || (start && accruedUntil < start)) return { balance: recorded, status: "outside" };
+  const earliestOpening = activation.minus({ days: 1 }).toISODate();
   const baseline = [...(snapshots || [])]
-    .filter(([date, values]) => date >= contractStart && date <= accruedUntil.toISODate() &&
+    .filter(([date, values]) => date >= earliestOpening && (!contractStart || date >= contractStart) && date <= accruedUntil.toISODate() &&
       ["previousBalance", "currentBalance"].every((key) => Number.isFinite(values[key])))
     .sort(([a], [b]) => b.localeCompare(a))[0];
-  if (start < activation && (!baseline || baseline[0] < activation.minus({ days: 1 }).toISODate())) {
-    return { status: "needsOpening" };
+  if (!baseline && (!start || start < activation)) {
+    if (recorded && Object.values(recorded).some(Number.isFinite)) return { balance: recorded, status: "recorded" };
+    return { status: start ? "needsOpening" : "missingContract" };
   }
 
   const initial = baseline ? civil(baseline[0]) : start.minus({ days: 1 });
@@ -141,7 +151,7 @@ function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values:
   let scheduled = 0;
   for (let month = from.startOf("month"); month <= cutoff; month = month.plus({ months: 1 })) {
     const version = ruleAt(versions, month.toISODate());
-    if (!compatible(version)) continue;
+    if (!compatible.has(version)) continue;
     const rules = version.values;
     const daysPerWeek = rules.unit === "businessDays" ? 6 : 5;
     const allowed = new Set(rules.assimilated || defaultAcquisition);

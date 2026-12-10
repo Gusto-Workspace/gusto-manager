@@ -1,18 +1,16 @@
 import useDialogBackdrop from "../_shared/use-dialog-backdrop";
 import { useEffect, useId, useRef, useState } from "react";
 import axios from "axios";
-import Link from "next/link";
 import { CheckCircle2, ChevronDown, Info, TriangleAlert, X } from "lucide-react";
 import { parisPlanningDateKey } from "./planning-grid.utils.mjs";
 import { annualCycleEnd, counterMovementImpact, formatReportValue, leaveCycleRanges } from "./personnel-report.utils.mjs";
 import frenchPlanning from "../../../../public/locales/fr/planning.json";
-import { hrExamples, hrOptionDetails, hrRuleHelp, hrWhereToLook } from "./hr-rule-help.mjs";
-import { formatHrDate, formatHrMinutes, hrAbsenceGroups, hrDependencyHints, hrFamilies, hrFieldLabels, hrOptions, hrSections, hrWeekdayLabels, isDisabledHrRule, mealAmountHelp, mealAmountLabel, mealCriterionLabels, mealQuantityLabel, recordedRuleVersions } from "./hr-questionnaire.mjs";
+import { hrExamples, hrOptionDetails, hrRuleHelp } from "./hr-rule-help.mjs";
+import { formatHrDate, formatHrMinutes, hrAbsenceGroups, hrDependencyHints, hrFamilies, hrFieldLabels, hrOptions, hrSections, hrWeekdayLabels, mealAmountHelp, mealAmountLabel, mealCriterionLabels, mealQuantityLabel } from "./personnel-rule-fields.mjs";
 import { getAuthConfig } from "../time-clock/time-clock.utils";
 
 const control = "min-h-10 w-full min-w-0 rounded-lg border border-darkBlue/15 bg-white px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue/60";
 const action = `${control} font-semibold hover:bg-lightGrey disabled:opacity-50`;
-const tab = "min-h-10 rounded-lg border border-darkBlue/20 bg-white px-3 py-1.5 text-sm font-semibold hover:bg-lightGrey disabled:opacity-50";
 const closeButton = "grid size-10 shrink-0 place-items-center rounded-lg border border-darkBlue/20 bg-white hover:bg-lightGrey disabled:opacity-50";
 const { mode: modeOptions, basis: basisOptions, clockSource: clockSources, payers: payerOptions } = hrOptions;
 const criterionFields = Object.entries(mealCriterionLabels).map(([key, label]) =>
@@ -24,7 +22,7 @@ const fieldsByKind = {
     ["earlyIn", "En cas d’arrivée en avance", clockSources], ["lateIn", "En cas d’arrivée en retard", clockSources],
     ["earlyOut", "En cas de départ en avance", clockSources], ["lateOut", "En cas de départ plus tard", clockSources],
     ["roundMinutes", "Arrondir les heures pointées", { 0: "Aucun arrondi", 5: "5 minutes", 10: "10 minutes", 15: "15 minutes", 30: "30 minutes" }],
-    ["pause", "Pause à déduire", hrOptions.pause]],
+    ["pause", "Pause à déduire", hrOptions.pause], ["paidBreaks", "Rémunérer les pauses", "checkbox"]],
   contract: [
     ["contractEnd", "Date de fin du contrat", "date"], ["archiveNote", "Note pour l’historique du contrat", "text"],
     ["hourlyRate", "Taux horaire brut de base (€)", "number"], ["grossSalary", "Salaire mensuel brut (€)", "number"],
@@ -73,12 +71,10 @@ const payrollHelp = {
   annual: "Utilisez ce suivi pour un salarié dont les heures se comptent sur un cycle annuel. Reprenez l’objectif et les dates figurant dans l’accord applicable.",
   leave: "Reprenez les soldes de congés existants, par exemple lors du passage à Gusto. Le solde saisi à la date choisie sert de point de départ au suivi.",
 };
-const settingsTabs = Object.keys(hrFamilies);
 const fixedKinds = ["contract"];
 const hourMovements = { adjust: "Ajustement", reset: "Solde fixé", paid: "Heures payées",
   recover: "Repos compensateur crédité", consumeRecovery: "Repos compensateur déduit" };
 const absenceNames = { ...frenchPlanning.absenceTypes, unspecified: "Non précisée", reported: "Absence de pointage validée" };
-const issueTime = new Intl.DateTimeFormat("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" });
 const monthOptions = Object.fromEntries(Array.from({ length: 12 }, (_, index) => [index + 1,
   new Intl.DateTimeFormat("fr-FR", { month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(2026, index, 1)))]));
 const overtimeDefaults = {
@@ -163,13 +159,6 @@ const individualExamples = {
   annual: "Avec 47 h retenues sur une semaine et un seuil à 44 h, Gusto compte 3 h au-delà du seuil et les déduit d’un éventuel dépassement à la clôture.",
   leave: "Avec 8 jours restants sur la période précédente et 3 sur la période en cours, reprenez ces deux soldes. Si l’un est nul, saisissez 0.",
 };
-function weekMonday(value) {
-  const day = new Date(`${value}T12:00:00Z`);
-  if (!Number.isFinite(+day)) return "";
-  day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7);
-  return day.toISOString().slice(0, 10);
-}
-
 export function personnelReportInputsUrl(restaurantId, employeeId) {
   const base = `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/employees/reports/inputs`;
   return employeeId ? `${base}/${employeeId}` : base;
@@ -260,9 +249,8 @@ export function HrTranches({ partTime, values, field, readOnly }) {
   </div>;
 }
 
-export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, onDirty, proposal, onPropose, readOnly, focusAbsence }) {
+export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, onDirty, proposal, onPropose, readOnly }) {
   const [draft, setDraft] = useState({});
-  const fieldHelpId = useId();
   const [reason, setReason] = useState("");
   const proposing = Boolean(onPropose);
   const initialDraft = useRef(null);
@@ -275,18 +263,8 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
   const [attempt, setAttempt] = useState(0);
   const [conflict, setConflict] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [valuesOrigin, setValuesOrigin] = useState(null);
   const [leaveReferenceMonth, setLeaveReferenceMonth] = useState(null);
   const formRef = useRef(null);
-  useEffect(() => {
-    if (!focusAbsence || revision === null) return;
-    const row = Array.from(formRef.current?.querySelectorAll("[data-absence-type]") || [])
-      .find((element) => element.dataset.absenceType === focusAbsence.type);
-    if (!row) return;
-    row.closest("details").open = true;
-    row.scrollIntoView({ block: "nearest" });
-    (row.querySelector("select:not(:disabled)") || row).focus({ preventScroll: true });
-  }, [focusAbsence, revision]);
   useEffect(() => {
     if (proposing) {
       initialDraft.current = proposal || {};
@@ -304,9 +282,6 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
       setDraft(initialDraft.current);
       setRevision(data.revision);
       setLeaveReferenceMonth(data.leaveReferenceMonth || null);
-      setValuesOrigin(data.revision > 0 ? "Version enregistrée pour cette date." : Object.keys(data.values || {}).length
-        ? "Point de départ repris d’une règle enregistrée. Vérifiez la nouvelle date et les valeurs."
-        : "Valeurs proposées à vérifier pour votre restaurant.");
     }).catch((failure) => {
       if (!controller.signal.aborted) setError(failure.response?.data?.message || "Impossible de charger ces données.");
     });
@@ -367,7 +342,6 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
       initialDraft.current = draft;
       onDirty(false);
       setSaved(true);
-      setValuesOrigin("Version enregistrée pour cette date.");
       onSaved(moveNext ? nextMeal : undefined);
     } catch (failure) {
       setConflict(failure.response?.status === 409);
@@ -394,7 +368,6 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
   const examples = hrExamples?.[kind];
   const hints = hrDependencyHints(kind, draft);
   const individualExample = individualExamples[kind];
-  const pendingChanges = initialDraft.current && JSON.stringify(initialDraft.current) !== JSON.stringify(draft);
   const leavePeriods = kind === "leave" ? leaveCycleRanges(date, leaveReferenceMonth) : null;
   const movement = kind === "hoursEntry" ? counterMovementImpact(draft.operation, draft.hours) : null;
   const annualEnd = kind === "annual" ? annualCycleEnd(date) : null;
@@ -407,7 +380,6 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
         : hrFieldLabels[key] || originalLabel;
       const cards = typeof type === "object" && hrOptionDetails[key];
       const isRequired = !["mode", "paidLeaveDays", "planningAttribution"].includes(key);
-      const clockActivation = kind === "clockRules" && key === "enabled" && !proposing;
       const shortLabel = compact && ({ firstEnd: "Jusqu’à (h)", secondEnd: "Jusqu’à (h)", firstRate: "Taux (%)",
         secondRate: "Taux (%)", lastRate: "Taux (%)", complementFirstRate: "Taux (%)", complementLastRate: "Taux (%)" })[key];
       return <div key={key} data-hr-input={key} className={`min-w-0 scroll-mt-24 ${cards || type === "checkbox" ? "col-span-full" : ""}`}>
@@ -421,8 +393,7 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
         </fieldset> : <label className={`text-sm font-medium ${type === "checkbox" ? "flex items-start gap-2" : "grid gap-1"}`}>
           {shortLabel || label}
           {type === "checkbox" ? (
-            <input aria-describedby={clockActivation ? `${fieldHelpId}-activation` : undefined}
-              type="checkbox" className="order-first mt-0.5 size-4 shrink-0" disabled={disabled} checked={Boolean(draft[key])}
+            <input type="checkbox" className="order-first mt-0.5 size-4 shrink-0" disabled={disabled} checked={Boolean(draft[key])}
               onChange={(event) => setDraft((current) => ({ ...current, [key]: event.target.checked }))} />
           ) : typeof type === "object" ? (
             <select className={control} disabled={disabled} value={draft[key] ?? ""}
@@ -444,18 +415,7 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
               onChange={(event) => setDraft((current) => ({ ...current, [key]: event.target.value }))} />
           )}
         </label>}
-        {clockActivation ? <>
-          <div id={`${fieldHelpId}-activation`} className="mt-2 space-y-1 text-sm text-darkBlue/75">
-            <p>{help.enabled}</p>
-            {!draft.enabled && <p>{help.disabled}</p>}
-          </div>
-          {revision !== null && <div role="status" className="mt-3 space-y-1 rounded-lg bg-blue/5 px-3 py-2 text-sm">
-            <p className="font-medium">{revision > 0
-              ? `Version enregistrée : règles ${initialDraft.current?.enabled ? "activées" : "désactivées"} pour la date choisie.`
-              : "Aucune version enregistrée à la date choisie. Les valeurs affichées servent de point de départ."}</p>
-            {pendingChanges && <p>Modifications à enregistrer. La version enregistrée reste inchangée.</p>}
-          </div>}
-        </> : !cards && help?.[key] && (!compact || ["ordinary", "structuralMonthly"].includes(key)) && <p className="mt-1 text-xs leading-relaxed text-darkBlue/75">
+        {!cards && help?.[key] && (!compact || ["ordinary", "structuralMonthly"].includes(key)) && <p className="mt-1 text-xs leading-relaxed text-darkBlue/75">
           {kind === "rules" && key === "amount" ? mealAmountHelp(draft.mode) : help[key]}
           {kind === "hoursRules" && key === "start" && " Laissez la date vide si vous voulez arrêter le compteur."}
           {kind === "leaveRules" && key === "startMonth" && " Laissez le mois vide si vous voulez arrêter le calcul des droits."}
@@ -574,9 +534,6 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
       for (let section = event.target.closest("details"); section; section = section.parentElement?.closest("details")) section.open = true;
     }} className="grid min-w-0 gap-4">
       {revision === null && !error && <p role="status" className="text-sm">Chargement…</p>}
-      {hrFamilies[kind] && kind !== "clockRules" && valuesOrigin && <p className="rounded-lg bg-blue/5 px-3 py-2 text-sm text-darkBlue/80">
-        {valuesOrigin}{pendingChanges && !readOnly && " Modifications à enregistrer."}
-      </p>}
       {kind === "meals" && <div className="grid gap-2 rounded-lg bg-blue/5 px-3 py-2 text-sm text-darkBlue/80">
         <p>Saisissez 0 si aucun repas n’a été pris. Une case vide laisse le nombre à compléter.</p>
         <dl className="grid grid-cols-3 gap-2 text-xs">
@@ -658,46 +615,101 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
   );
 }
 
-export default function PersonnelReportInputDialog({ kind: initialKind, initialFamily, exportIssues = [], checkedExport = false, timeClockUrl, baseUrl, overviewUrl, employeeName, initialDate, from, to, mealDays, onClose, onSaved }) {
+export function LeaveBackfillForm({ baseUrl, month, onBusy, onDirty, onSaved }) {
+  const [preview, setPreview] = useState(null);
+  const [opening, setOpening] = useState({});
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const endpoint = baseUrl.replace(/\/inputs$/, "/leave-backfill");
+
+  async function submit(event) {
+    event.preventDefault();
+    const token = preview?.token;
+    if (busy || (token && !confirmed)) return;
+    setBusy(true);
+    onBusy(true);
+    setError("");
+    try {
+      const { data } = await axios.post(`${endpoint}/${token ? "apply" : "preview"}`, {
+        month, openings: opening, ...(token && { token, confirmed }),
+      }, getAuthConfig());
+      if (token) onSaved();
+      else setPreview(data);
+    } catch (failure) {
+      setError(failure.response?.data?.message || "Impossible de vérifier la reprise. Réessayez.");
+      if (token) {
+        setPreview(null);
+        setConfirmed(false);
+      }
+    } finally {
+      setBusy(false);
+      onBusy(false);
+    }
+  }
+
+  const remaining = preview?.people.filter(({ missing, blocked }) => missing?.length && !blocked) || [];
+  return <form className="grid gap-3 pb-4 text-sm" onSubmit={submit}>
+    <p>Reprenez les congés de {reportPeriodLabel(reportMonth(month + "-01"))} avec le réglage déjà préparé pour le mois suivant.</p>
+    {preview && <>
+      <p>La règle du {formatHrDate(preview.range.next)} reste en place. Les droits reprennent au {formatHrDate(preview.range.from)} en {hrOptions.unit[preview.values.unit].toLowerCase()}.</p>
+      <p>Les soldes d’ouverture sont ceux du {formatHrDate(preview.range.openingDate)}. Vérifiez qu’ils sont exprimés dans cette unité.</p>
+      <ul className="grid gap-2">
+        {preview.people.map((person) => <li key={person.id} className="grid gap-1 rounded-lg border border-darkBlue/15 bg-white p-3">
+          <strong>{person.name}</strong>
+          {person.blocked ? <p>{person.blocked}</p> : person.missing.length ? <div className="flex flex-wrap gap-2">
+            {[["previousBalance", "Solde de la période précédente"], ["currentBalance", "Solde de la période en cours"]].map(([key, label]) =>
+              <label key={key} className="grid gap-1">{label}
+                <input required type="number" step="0.01" min={key === "previousBalance" ? "0" : undefined} className={control}
+                  value={opening[person.id]?.[key] ?? ""} onChange={(event) => {
+                    const value = event.target.valueAsNumber;
+                    setOpening((current) => ({ ...current, [person.id]: { ...current[person.id], [key]: Number.isFinite(value) ? value : undefined } }));
+                    onDirty(true);
+                  }} />
+              </label>)}
+          </div> : <p>
+            {person.source === "skello" ? "Solde Skello conservé. " : person.source === "saved" ? "Solde enregistré conservé. " : ""}
+            {person.remaining == null ? "Calcul indisponible sur ce mois." : `Solde calculé à ce jour : ${person.remaining} j. Jours pris depuis l’ouverture : ${person.taken} j.`}
+            {person.scheduled > 0 && ` Congés futurs approuvés : ${person.scheduled} j. Solde après ces congés : ${person.available} j.`}
+          </p>}
+        </li>)}
+      </ul>
+    </>}
+    {error && <p role="alert" className="text-red">{error}</p>}
+    {preview?.token && <label className="flex items-start gap-2">
+      <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+      Je confirme l’unité et les soldes. Ce mois n’a pas déjà été traité en paie.
+    </label>}
+    {(!preview || preview.token || remaining.length > 0) && <button className={action + " justify-self-start"} type="submit"
+      disabled={busy || Boolean(preview?.token && !confirmed)}>
+      {preview?.token ? "Appliquer la reprise des congés" : preview ? "Vérifier les soldes saisis" : "Préparer la reprise"}
+    </button>}
+  </form>;
+}
+
+export default function PersonnelReportInputDialog({ kind, baseUrl, employeeName, initialDate, from, to, mealDays, onClose, onSaved }) {
   const ref = useRef(null);
   const titleId = useId();
   const helpId = useId();
   const backdrop = useDialogBackdrop(requestClose);
   const today = parisPlanningDateKey(new Date());
-  const settings = initialKind === "settings";
-  const [kind, setKind] = useState(settings ? initialFamily || "rules" : initialKind);
-  const monthInput = kind === "rules" || kind === "variables" || kind === "leaveRules";
-  const newDated = ["absenceRules", "hoursRules", "leaveRules"].includes(kind);
+  const monthInput = kind === "variables";
   const fixed = fixedKinds.includes(kind);
-  const findLatestBalance = initialKind === "leave" && !initialDate;
-  function settingsDate(family) {
-    if (["clockRules", "absenceRules"].includes(family)) return today;
-    if (["overtime", "hoursRules"].includes(family)) return weekMonday(from || today);
-    return (from || today).slice(0, 7);
-  }
-  const [date, setDate] = useState(settings ? settingsDate(kind) :
-    initialDate || (findLatestBalance ? "" : fixed ? "-" : monthInput ? today.slice(0, 7) : today));
+  const findLatestBalance = kind === "leave" && !initialDate;
+  const [date, setDate] = useState(initialDate || (findLatestBalance ? "" : fixed ? "-" : monthInput ? today.slice(0, 7) : today));
   const [balanceLookup, setBalanceLookup] = useState(findLatestBalance ? "pending" : "done");
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const [overview, setOverview] = useState(null);
-  const [overviewError, setOverviewError] = useState(false);
-  const [overviewRevision, setOverviewRevision] = useState(0);
-  const [recordedDate, setRecordedDate] = useState(null);
-  const [focusAbsence, setFocusAbsence] = useState(null);
   function canLeave(message = "Fermer sans enregistrer vos modifications ?") {
     return !busy && (!dirty || window.confirm(message));
   }
-  function selectFamily(item) {
-    if (item === kind || !canLeave("Ouvrir une autre famille sans enregistrer vos modifications ?")) return;
-    setDirty(false);
-    setRecordedDate(null);
-    setFocusAbsence(null);
-    setKind(item);
-    setDate(settingsDate(item));
-  }
   function requestClose() {
     if (canLeave()) onClose();
+  }
+  function changeDate(value) {
+    if (!canLeave("Changer la date sans enregistrer vos modifications ?")) return;
+    setDirty(false);
+    setDate(value);
   }
   useEffect(() => {
     const dialog = ref.current;
@@ -705,17 +717,7 @@ export default function PersonnelReportInputDialog({ kind: initialKind, initialF
     return () => dialog.close();
   }, []);
   useEffect(() => {
-    if (!settings || !overviewUrl) return undefined;
-    const controller = new AbortController();
-    axios.get(overviewUrl, getAuthConfig({ signal: controller.signal })).then(({ data }) => {
-      if (!controller.signal.aborted) setOverview(data);
-    }).catch(() => {
-      if (!controller.signal.aborted) setOverviewError(true);
-    });
-    return () => controller.abort();
-  }, [overviewUrl, overviewRevision, settings]);
-  useEffect(() => {
-    if (!findLatestBalance) return;
+    if (!findLatestBalance) return undefined;
     const controller = new AbortController();
     axios.get(`${baseUrl}/leave/${today}`, { params: { latest: true }, signal: controller.signal }).then(({ data }) => {
       if (controller.signal.aborted) return;
@@ -729,137 +731,41 @@ export default function PersonnelReportInputDialog({ kind: initialKind, initialF
 
   const editableDays = mealDays?.filter((entry) => entry.mode === "combined" && entry.date <= today) || [];
   const meal = editableDays.find((entry) => entry.date === date);
-  const valid = recordedDate !== null || fixed || (kind === "meals" ? Boolean(meal) :
-    (monthInput ? /^\d{4}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/).test(date)) &&
-    (!["overtime", "hoursRules"].includes(kind) || date === weekMonday(date));
-  const inputDate = recordedDate ?? (kind === "leaveRules" ? `${date}-01` : date);
-  const versions = recordedRuleVersions(overview?.active?.[kind], overview?.scheduled?.[kind] || [overview?.planned?.[kind]].filter(Boolean));
-  const historicalWarning = settings && recordedDate === null && valid && (
-    kind === "rules" && date <= today.slice(0, 7) ? "Ce changement peut recalculer les repas des périodes déjà consultées ou exportées à partir de ce mois." :
-    kind === "overtime" && date <= today ? "Ce changement peut recalculer les majorations des semaines déjà consultées ou exportées à partir de ce lundi." :
-    kind === "clockRules" && date <= today ? "La règle sera utilisée lors des prochaines entrées pointées auxquelles cette date s’applique. Les pointages déjà commencés gardent leur règle." : ""
-  );
+  const valid = fixed || (kind === "meals" ? Boolean(meal) : (monthInput ? /^\d{4}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/).test(date));
   const nextMeal = editableDays.find((entry) => entry.date > date && entry.taken == null && (entry.due || entry.works))?.date;
   return (
     <dialog ref={ref} aria-labelledby={titleId} aria-describedby={payrollHelp[kind] ? helpId : undefined}
       {...backdrop}
-      className={`m-auto max-h-[94dvh] w-[calc(100%-1rem)] overflow-y-auto overscroll-contain rounded-2xl border-0 bg-white p-0 text-darkBlue shadow-xl backdrop:bg-darkBlue/45 mobile:max-h-[90dvh] ${settings ? "max-w-[56rem]" : "max-w-2xl"}`}>
-      <header className="sticky top-0 z-20 border-b border-darkBlue/10 bg-white px-4 py-3 mobile:px-5">
-        <div className="flex items-start justify-between gap-3">
+      className="m-auto max-h-[94dvh] w-[calc(100%-1rem)] max-w-2xl overflow-y-auto overscroll-contain rounded-2xl border-0 bg-white p-0 text-darkBlue shadow-xl backdrop:bg-darkBlue/45 mobile:max-h-[90dvh]">
+      <header className="sticky top-0 z-20 flex items-start justify-between gap-3 border-b border-darkBlue/10 bg-white px-4 py-3 mobile:px-5">
         <div className="min-w-0">
-          <h2 id={titleId} className="text-lg font-semibold leading-tight mobile:text-xl">{settings ? "Règles RH du restaurant" : titles[kind]}</h2>
+          <h2 id={titleId} className="text-lg font-semibold leading-tight mobile:text-xl">{titles[kind]}</h2>
           {employeeName && <p className="text-sm text-darkBlue/70">{employeeName}</p>}
           {payrollHelp[kind] && <p id={helpId} className="mt-2 max-w-prose text-sm leading-relaxed text-darkBlue/75">{payrollHelp[kind]}</p>}
         </div>
         <button type="button" className={closeButton} disabled={busy} onClick={requestClose} aria-label="Fermer"><X size={18} aria-hidden="true" /></button>
-        </div>
-        {settings && <label className="mt-2 flex items-center gap-2 text-xs font-semibold min-[720px]:hidden">Famille RH
-          <select className={control} value={kind} onChange={(event) => selectFamily(event.target.value)} disabled={busy}>
-            {settingsTabs.map((item) => <option key={item} value={item}>{titles[item]}{overview?.planned?.[item] ? " · Programmé" :
-              overview?.active?.[item] ? (isDisabledHrRule(item, overview.active[item].values) ? " · Désactivé" : " · En vigueur") : overview?.missingKinds?.includes(item) ? " · À compléter" : ""}</option>)}
-          </select>
-        </label>}
-        {settings && <nav aria-label="Règles RH du restaurant" className="mt-2 hidden flex-wrap gap-1.5 min-[720px]:flex">
-          {settingsTabs.map((item) => <button key={item} type="button" className={`rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium ${kind === item ? "border-blue/35 bg-[#eff5ff] text-[#254f98]" : "border-darkBlue/10 hover:bg-darkBlue/5"}`}
-            aria-pressed={kind === item} disabled={busy} onClick={() => selectFamily(item)}>{titles[item]}
-            {overview && <span className="block text-xs font-normal text-darkBlue/75">
-              {[overview.active?.[item] && (isDisabledHrRule(item, overview.active[item].values) ? item === "clockRules" ? "Calcul standard" : "Désactivé" : "En vigueur"), overview.planned?.[item] && "Programmé",
-                overview.missingKinds?.includes(item) && "À compléter"].filter(Boolean).join(" · ")}
-            </span>}
-          </button>)}
-        </nav>}
       </header>
-      <div className="grid min-w-0 gap-4 bg-[#f7f9fc] px-4 pb-0 pt-4 mobile:px-5">
-
-        {settings && checkedExport && !exportIssues.length && <HrNotice tone="success" title="Export Excel à nouveau disponible">
-          Le Rapport RH a vérifié la période du {formatHrDate(from)} au {formatHrDate(to)}.
-        </HrNotice>}
-        {settings && exportIssues.length > 0 && <section aria-label="Raisons du blocage de l’export"
-          className="grid gap-2 rounded-xl border border-darkBlue/10 bg-darkBlue/5 px-3 py-2.5 text-sm">
-          <h3 className="font-semibold">À traiter pour exporter du {formatHrDate(from)} au {formatHrDate(to)}</h3>
-          <ul className="grid gap-2">
-            {exportIssues.map(({ kind: issueKind, label, description, settings: isSetting, examples = [] }) => <li key={issueKind}
-              className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-              <p className="min-w-0 flex-1 basis-44 text-xs text-darkBlue/75"><strong>{label}</strong> · {description}</p>
-              {isSetting && issueKind !== kind && <button type="button" className="text-xs font-semibold text-blue hover:underline"
-                onClick={() => selectFamily(issueKind)}>Ouvrir {label}</button>}
-              {issueKind === "payrollOverlap" && timeClockUrl && !examples.length && <Link className="text-xs font-semibold text-blue hover:underline"
-                href={timeClockUrl()} onClick={(event) => {
-                  if (!canLeave()) event.preventDefault();
-                }}>Voir la Pointeuse</Link>}
-              {!!examples.length && <ul className="grid w-full gap-1 text-xs text-darkBlue/75">
-                {(issueKind === kind || issueKind === "payrollOverlap" ? examples : examples.slice(0, 1)).map((item, index) => {
-                  const { date: day, name, startsAt, endsAt, absenceType, sessionId, shiftId } = item;
-                  return <li key={index} className="flex flex-wrap items-baseline gap-x-2">
-                    <span>{[formatHrDate(day), name, absenceNames[absenceType],
-                      startsAt && endsAt && `${issueTime.format(new Date(startsAt))} – ${issueTime.format(new Date(endsAt))}`].filter(Boolean).join(" · ")}</span>
-                    {issueKind === "absenceRules" && issueKind === kind && absenceType && <button type="button" className="font-semibold text-blue underline"
-                      onClick={() => setFocusAbsence({ type: absenceType })}>Voir le payeur pour ce motif</button>}
-                    {(sessionId || shiftId) && timeClockUrl && <Link className="font-semibold text-blue underline" href={timeClockUrl(item)}
-                      onClick={(event) => { if (!canLeave()) event.preventDefault(); }}>Voir le service</Link>}
-                  </li>;
-                })}
-              </ul>}
-            </li>)}
-          </ul>
-        </section>}
-        {settings && <div className="space-y-1">
-          <p className="text-sm text-darkBlue/75">{hrRuleHelp[kind]?.intro}</p>
-          <p className="text-xs leading-relaxed text-darkBlue/65">{hrWhereToLook[kind]}</p>
-        </div>}
-        {settings && overviewUrl && !overview && !overviewError && <p role="status" className="text-sm">Chargement des versions enregistrées…</p>}
-        {settings && overviewError && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
-          <span>Impossible de charger les versions enregistrées.</span>
-          <button type="button" className={tab} onClick={() => { setOverviewError(false); setOverviewRevision((version) => version + 1); }}>Réessayer</button>
-        </div>}
-        {settings && overview && <section aria-label={`Versions de la famille ${titles[kind]}`} className="grid gap-2 text-sm">
-          {!overview.active?.[kind] && <p>{overview.missingKinds?.includes(kind) ? "À compléter. Aucune version enregistrée." : "Aucune version en vigueur actuellement."}</p>}
-          {versions.length > 0 && <div className="flex flex-wrap gap-2">
-            {versions.map(({ date: effect, label }) => <button key={effect} type="button" className={tab} disabled={busy}
-              aria-pressed={recordedDate === (kind === "rules" ? effect.slice(0, 7) : effect)} onClick={() => {
-                if (!canLeave()) return;
-                setDirty(false);
-                setRecordedDate(kind === "rules" ? effect.slice(0, 7) : effect);
-                setDate(effect === "-" ? "" : monthInput ? effect.slice(0, 7) : effect);
-              }}>{label}</button>)}
-          </div>}
-          {recordedDate !== null && <p role="status">Vous consultez une règle enregistrée. Choisissez une date de début pour préparer une modification.</p>}
-        </section>}
-        {kind === "meals" ? (
-          <label className="grid gap-1 text-sm font-medium">Date des repas pris
-            <select className={control} disabled={busy} value={meal ? date : ""} onChange={(event) => { if (canLeave()) { setDirty(false); setDate(event.target.value); } }}>
-              <option value="">Sélectionner un jour</option>
-              {editableDays.map((entry) => <option key={entry.date} value={entry.date}>
-                {formatReportValue(entry.date, "date")}{entry.taken != null ? " · Saisi" : entry.due ? ` · ${entry.due} dû(s)` : ""}
-              </option>)}
-            </select>
-          </label>
-        ) : !fixed && (
-          <label className={`grid min-w-0 gap-1 text-sm font-medium ${settings ? "rounded-xl bg-darkBlue/5 p-3" : ""}`}>{["rules", "leaveRules"].includes(kind) ? "Premier mois concerné" :
-            ["overtime", "hoursRules"].includes(kind) ? "Première semaine concernée (lundi)" : ["clockRules", "absenceRules"].includes(kind) ? "Date d’effet" : monthInput ? "Mois de paie" :
-              kind === "amendment" ? "Date d’effet" : kind === "annual" ? "Début de la période de 12 mois" : kind === "hoursEntry" ? "Date du mouvement" : "Solde à reprendre au"}
-            <input className={`${control} ${settings ? "max-w-64" : ""}`} disabled={busy || balanceLookup === "pending"} type={monthInput ? "month" : "date"} value={date}
-              min={kind === "variables" ? from.slice(0, 7) : undefined} max={kind === "variables" ? to.slice(0, 7) : undefined}
-              onChange={(event) => { if (canLeave("Changer la date sans enregistrer vos modifications ?")) { setDirty(false); setRecordedDate(null); setDate(event.target.value); } }} />
-            {hrRuleHelp[kind]?.date && <span className="text-xs font-normal text-darkBlue/70">{hrRuleHelp[kind].date}</span>}
-          </label>
-        )}
+      <div className="grid min-w-0 gap-4 bg-[#f7f9fc] px-4 pt-4 mobile:px-5">
+        {kind === "meals" ? <label className="grid gap-1 text-sm font-medium">Date des repas pris
+          <select className={control} disabled={busy} value={meal ? date : ""} onChange={(event) => changeDate(event.target.value)}>
+            <option value="">Sélectionner un jour</option>
+            {editableDays.map((entry) => <option key={entry.date} value={entry.date}>
+              {formatReportValue(entry.date, "date")}{entry.taken != null ? " · Saisi" : entry.due ? ` · ${entry.due} dû(s)` : ""}
+            </option>)}
+          </select>
+        </label> : !fixed && <label className="grid min-w-0 gap-1 text-sm font-medium">
+          {monthInput ? "Mois de paie" : kind === "annual" ? "Début de la période de 12 mois" :
+            kind === "hoursEntry" ? "Date du mouvement" : kind === "amendment" ? "Date d’effet" : "Solde à reprendre au"}
+          <input className={control} disabled={busy || balanceLookup === "pending"} type={monthInput ? "month" : "date"} value={date}
+            min={monthInput ? from?.slice(0, 7) : undefined} max={monthInput ? to?.slice(0, 7) : undefined}
+            onChange={(event) => changeDate(event.target.value)} />
+        </label>}
         {balanceLookup === "pending" && <p role="status" className="text-sm">Recherche du dernier solde enregistré…</p>}
-        {balanceLookup === "failed" && <p role="alert" className="text-sm text-red">Impossible de retrouver le dernier solde. Choisissez la date du solde que vous souhaitez consulter.</p>}
-        {kind === "leave" && date > today && <p role="status" className="text-sm text-darkBlue/70">Solde programmé au {formatReportValue(date, "date")}.</p>}
-        {["overtime", "hoursRules"].includes(kind) && date && date !== weekMonday(date) && <HrNotice tone="warning" title="Choisissez un lundi">Sélectionnez le lundi de la première semaine concernée.</HrNotice>}
-        {valid && newDated && inputDate <= today && <HrNotice title="Consultation uniquement">Choisissez une date future pour enregistrer une modification.</HrNotice>}
-        {historicalWarning && <HrNotice tone={kind === "clockRules" ? "info" : "warning"}
-          title={kind === "clockRules" ? "Application aux prochains pointages" : "Attention aux périodes précédentes"}>
-          {historicalWarning}{kind !== "clockRules" && " Les fichiers déjà téléchargés conservent leurs valeurs."}
-        </HrNotice>}
-        {valid && <InputFields key={`${kind}:${inputDate}`} url={`${baseUrl}/${kind}/${inputDate}`} kind={kind} date={inputDate} meal={meal} nextMeal={nextMeal}
-          focusAbsence={focusAbsence}
-          readOnly={recordedDate !== null || (newDated && inputDate <= today)} onBusy={setBusy} onDirty={setDirty}
-          onSaved={(nextDate) => {
+        {balanceLookup === "failed" && <p role="alert" className="text-sm text-red">Impossible de retrouver le dernier solde. Choisissez une date.</p>}
+        {valid && <InputFields key={`${kind}:${date}`} url={`${baseUrl}/${kind}/${date}`} kind={kind} date={date} meal={meal}
+          nextMeal={nextMeal} onBusy={setBusy} onDirty={setDirty} onSaved={(nextDate) => {
             if (nextDate) setDate(nextDate);
-            if (settings) setOverviewRevision((version) => version + 1);
-            onSaved({ keepOpen: settings || Boolean(nextDate) });
+            onSaved({ keepOpen: Boolean(nextDate) });
           }} />}
       </div>
     </dialog>

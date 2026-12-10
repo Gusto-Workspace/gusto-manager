@@ -18,9 +18,9 @@ Le répertoire ouvre `/dashboard/employees/reports`. Le rapport et l’export ut
 
 ## Paramètres du rapport
 
-Le bouton **Paramètres** ouvre **Repas**, **Heures majorées**, **Compteur d’heures**, **Absences** et **Congés payés**. Le propriétaire choisit l’activation, les seuils, les taux, les absences créditées, la source des heures et les jours contractuels. Le mode mixte utilise le planning et remplace un service par le pointage rémunéré validé lorsqu’il existe. Le calcul parcourt la semaine complète en heure de Paris et affecte les minutes de chaque tranche à leur date. Une semaine où le temps partiel atteint le seuil temps plein est signalée pour revue avant chiffrage des heures complémentaires.
+La page **Paramètres**, accessible depuis le **Rapport RH**, rassemble **Règles et compteurs**, **Absences** et **Pointeuse**. **Règles et compteurs** contient trois onglets : **Règles**, **Compteurs** et **Règles du rapport**. Le propriétaire peut choisir HCR (IDCC 1979), vérifier les valeurs proposées et les ajuster avant d’enregistrer. Le mode mixte utilise le planning et remplace un service par le pointage rémunéré validé lorsqu’il existe. Le calcul parcourt la semaine complète en heure de Paris et affecte les minutes de chaque tranche à leur date. Une semaine où le temps partiel atteint le seuil temps plein est signalée pour revue avant chiffrage des heures complémentaires.
 
-Le compteur d’heures démarre le lundi choisi. Un mouvement au dimanche précédent fixe le solde d’ouverture. Les mouvements datés ajoutent ou déduisent des heures, fixent un solde, enregistrent des heures déjà payées ou créditent et débitent le repos compensateur. Les mouvements d’une même date sont conservés dans l’ordre de saisie et s’ajoutent avec une révision de concurrence. Les repos compensateurs planifiés débitent le compteur dédié.
+Le serveur détermine la semaine de démarrage du compteur. Un mouvement au dimanche précédent fixe le solde d’ouverture. Les mouvements datés ajoutent ou déduisent des heures, fixent un solde, enregistrent des heures déjà payées ou créditent et débitent le repos compensateur. Les mouvements d’une même date sont conservés dans l’ordre de saisie et s’ajoutent avec une révision de concurrence. Les repos compensateurs planifiés débitent le compteur dédié.
 
 Les avenants et cycles annuels se saisissent dans **Fiche salarié → Emploi et contrat**. Un avenant est applicable à sa date d’effet et peut se terminer à une date choisie. Le cycle annuel dure douze mois, avec un objectif renseigné par salarié, un jour d’initialisation et la reprise des heures déjà réalisées. Le seuil hebdomadaire sépare les heures déjà décomptées de l’excédent de clôture.
 
@@ -30,11 +30,13 @@ Dans le **Planning**, la colonne de total en vue **Semaine → Employés** compa
 
 ## Repas
 
-Le propriétaire choisit les règles depuis le rapport. Elles prennent effet au mois sélectionné. Gusto prend en charge les avantages en nature avec indemnités, les indemnités seules, les titres-restaurant et la prime panier. Le calcul des repas dus peut se baser sur les jours travaillés, un forfait mensuel, les plages de repas déjà utilisées dans Gusto ou jusqu’à cinq critères de présence et de durée. Un service validé reprend ses horaires rémunérés et remplace le service planifié associé. Les droits liés à un service sont rattachés à son jour de début. Les forfaits et la prime panier sont calculés pour les mois complets couverts par le contrat.
+Le propriétaire choisit les règles dans **Paramètres → Règles**. Les règles journalières peuvent s’appliquer dès l’enregistrement. Les forfaits exigent un mois entier. Gusto prend en charge les avantages en nature avec indemnités, les indemnités seules, les titres-restaurant et la prime panier. Le calcul des repas dus peut se baser sur les jours travaillés, un forfait mensuel, les plages de repas déjà utilisées dans Gusto ou jusqu’à cinq critères de présence et de durée. Un service validé reprend ses horaires rémunérés et remplace le service planifié associé. Les droits liés à un service sont rattachés à son jour de début. Les forfaits et la prime panier sont calculés pour les mois complets couverts par le contrat.
 
 En mode avantages et indemnités, le crayon d’**Avantages Nature** sert à renseigner les repas pris sur place par jour. Zéro confirme qu’aucun repas n’a été pris. Les indemnités correspondent aux repas dus moins les repas pris lorsque ces deux valeurs sont connues et cohérentes. L’export valorise les repas pris si le prix unitaire est renseigné. Les données d’un ancien compteur de repas de la Pointeuse conservent leur sens dans le registre historique.
 
-L’onglet **Absences** renseigne par motif le maintien de l’indemnité repas et le payeur pour Excel. Une absence non classée conserve ses colonnes d’indemnisation vides. L’onglet **Détails** ventile le calcul par payeur et exporte les avenants datés.
+L’onglet **Absences** renseigne par motif le maintien de l’indemnité repas et le payeur pour Excel. Une absence non classée conserve ses colonnes d’indemnisation vides. Une absence neutre est affichée dans les absences et ne contribue à aucun total d’heures indemnisées. L’onglet **Détails** ventile le calcul par payeur et exporte les avenants datés.
+
+Le planning et Mon espace chargent leurs motifs depuis `GET /api/restaurants/:restaurantId/employees/absence-options`. Le serveur applique la disponibilité aux nouvelles saisies, y compris les copies dans le planning. La disponibilité change à l’enregistrement des paramètres tandis que la qualification de paie respecte la date applicable. Les demandes et absences existantes conservent leur motif.
 
 ## Export et accès
 
@@ -42,9 +44,27 @@ L’onglet **Absences** renseigne par motif le maintien de l’indemnité repas 
 
 Le fichier Excel reprend les cinq feuilles de la référence : période, Fiche employés, Détails, Absences Employés et Solde Congés. La feuille de période contient des groupes fusionnés et reprend la ligne de chaque salarié du tableau, sans total général. Les dates et heures sont des valeurs Excel typées. Les matricules sont du texte pour conserver les zéros en tête. Les champs utilisateurs sont des cellules de texte même lorsqu’ils commencent par un signe de formule.
 
-Les réponses sont privées et sans cache. Le fichier est généré à la demande sans écriture et la feuille de détails est limitée à 40 000 lignes. Le format proposé est Excel. Le PDF historique de la Pointeuse reste disponible depuis la Pointeuse.
+Les réponses sont privées et sans cache. La commande **Télécharger Excel** produit le même classeur pour toute période valide, y compris sans règle collective et en cours de période. Les cellules inconnues sont vides et les motifs applicables apparaissent dans **Détails**. Le téléchargement est sans écriture et ne clôture pas la période. La feuille de détails est limitée à 40 000 lignes. Le PDF historique de la Pointeuse reste disponible depuis la Pointeuse.
 
-Les saisies utilisent `GET` et `PUT` sous `/employees/reports/inputs`. Les données salarié sont limitées au profil du restaurant sélectionné. Les règles restaurant `rules/:mois`, `overtime/:lundi`, `leaveRules/-`, `hoursRules/-` et `absenceRules/-` sont réservées au propriétaire. Une révision concurrente renvoie 409. Le planning charge les objectifs hebdomadaires via `GET /employees/reports/planning-targets`.
+Les saisies individuelles utilisent `GET` et `PUT /api/restaurants/:restaurantId/employees/reports/inputs/:employeeId/:kind/:date` et restent limitées au profil du restaurant sélectionné. Le propriétaire utilise `GET` et `PUT /api/restaurants/:id/hr-configuration` pour les réglages collectifs. La sauvegarde protège les historiques importés, les jours verrouillés, les corrections de pointage et les mouvements de solde dans la période d’application. Elle peut demander une confirmation ciblée pour une période ouverte ou un conflit avec un réglage existant. Une révision concurrente renvoie 409. Le planning charge les objectifs hebdomadaires via `GET /employees/reports/planning-targets`.
+
+Les règles actives et futures confirmées sont lues dans les mêmes enregistrements collectifs que le moteur. Les anciens brouillons restent des archives et ne produisent aucune règle. Les anciennes règles HCR ne sont reconnues comme appliquées que si un lot confirme explicitement le modèle et la révision encore en vigueur. L’import administratif JSON continue d’utiliser ses routes dédiées de contrôle et d’application.
+
+### Registre des suppressions
+
+| Zone | Suppressions |
+| --- | --- |
+| Interface | `hr-questionnaire.employees.component.js` et `hr-questionnaire.mjs`. Les libellés, aides et champs qu’utilise encore la revue des imports sont dans `personnel-rule-fields.mjs` et `hr-rule-help.mjs`. Le Rapport et l’import Skello n’ouvrent plus le questionnaire. La modale RH restante concerne les fiches et saisies individuelles. |
+| Configuration | `hr-configuration-draft.model.js`, `hr-configuration-draft.service.js` et `hr-payroll-readiness.service.js`. Les états de résumé, progression, lancement et programmation du questionnaire ont été retirés. |
+| Routes | `GET` et `PUT …/hr-configuration/draft`, `POST …/hr-configuration/draft/preview` et `POST …/hr-configuration/draft/apply` pour le propriétaire et l’admin. `GET …/hr-configuration/history` et `POST …/hr-configuration/:batchId/restore` côté propriétaire. `POST …/employees/reports/configuration-preview`, et les entrées collectives `GET` et `PUT …/employees/reports/inputs/:kind/:date` dont l’ancienne route repas. Les routes de reprise des soldes et de sauvegarde ou restauration des imports JSON admin restent disponibles. |
+| Export | `personnel-report-quality.service.js`, `personnel-report-export.model.js` et `buildPersonnelSourceWorkbook`. Le paramètre d’export des sources, les statuts globaux, le blocage collectif, les suffixes de fichier et l’écriture d’une trace à chaque téléchargement ont été supprimés. |
+| Tests | `hr-configuration-draft.test.js` est remplacé par `hr-settings.test.js`. Les scénarios du questionnaire, la variante de l’Excel et le refus global par état de configuration ont laissé place à des tests d’enregistrement, de compatibilité et de cellules indisponibles. |
+
+### Périmètre des compteurs et des absences
+
+Le solde d’heures inclut les semaines terminées à la date du rapport et les mouvements déjà datés. Réactiver le même compteur reprend son point de départ précédent. Un changement d’unité ou de cycle d’un compteur de congés actif requiert un rapprochement des soldes. Les périodes anciennes restent calculées avec leurs règles et données historiques. Corriger la donnée d’origine ou enregistrer un mouvement individuel traçable si une correction approuvée est nécessaire.
+
+Les volumes d’heures de nuit et de jours fériés sont calculables selon les paramètres et les données disponibles. Le droit individuel au repos de nuit et le compteur de jours fériés garantis exigent un régime d’éligibilité par salarié, avec ancienneté, saisonnalité, période de référence, compensations et reprise d’ouverture. Les forfaits RTT jours et heures demandent également un registre de droits et de consommation. Le catalogue des absences actuel conserve ses motifs et leur traitement en paie. Les contrôles d’activation et de disponibilité dans les demandes salariés nécessitent d’étendre le Planning et Mon espace. Ces régimes et contrôles ne sont pas représentés par des interrupteurs sans effet.
 
 ## Recette Skello d’octobre 2026
 

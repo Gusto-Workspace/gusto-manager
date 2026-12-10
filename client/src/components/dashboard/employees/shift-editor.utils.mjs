@@ -259,6 +259,7 @@ export async function savePlanningShift(
   restaurantId,
   draft,
   range,
+  mealTake,
 ) {
   if (
     !restaurantId ||
@@ -270,7 +271,7 @@ export async function savePlanningShift(
   const collection = planningShiftCollection(apiUrl, restaurantId, draft.employeeId);
   const payload = shiftPayload(draft, range);
   const { data } = draft.shiftId
-    ? await http.put(`${collection}/${draft.shiftId}`, payload)
+    ? await http.put(`${collection}/${draft.shiftId}`, { ...payload, ...(mealTake !== undefined && { mealTake }) })
     : await http.post(collection, payload);
   return data.shifts;
 }

@@ -421,7 +421,7 @@ export default function PlanningEmployeesComponent() {
     setRestaurantData((previous) => updatePlanningEmployee(previous, restaurantId, employeeId, update));
   }
 
-  async function handleSaveShift() {
+  async function handleSaveShift(mealTake) {
     if (!restaurantId || draftValidation || draft.leaveRequestId || fileBusy || shiftOperationPending.current) return;
     shiftOperationPending.current = true;
     setShiftOperation("save");
@@ -429,7 +429,7 @@ export default function PlanningEmployeesComponent() {
     try {
       const shifts = batch
         ? await savePlanningShiftBatch(axios, collection, batch, batchRequests.current)
-        : await savePlanningShift(axios, process.env.NEXT_PUBLIC_API_URL, restaurantId, draft, draftRange);
+        : await savePlanningShift(axios, process.env.NEXT_PUBLIC_API_URL, restaurantId, draft, draftRange, mealTake);
       applyShiftUpdate(draft.employeeId, (employee) => ({ ...employee, shifts }));
       closeEditor();
     } catch (error) {
@@ -607,6 +607,8 @@ export default function PlanningEmployeesComponent() {
         >
           <ShiftEditor
             draft={draft}
+            previousAbsenceType={initialDraft.current?.absenceType}
+            originalBreakMinutes={initialDraft.current?.breakMinutes}
             employee={editorEmployee}
             range={draftRange}
             conflict={draftConflict}

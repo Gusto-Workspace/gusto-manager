@@ -7,7 +7,7 @@ const Input = require("../../models/personnel-report-input.model");
 const Import = require("../../models/hr-configuration-import.model");
 const { addDaysToDateKey, isValidDateKey, toLocalDateKey } = require("./time-clock.service");
 const { validateValues } = require("./personnel-report-pay.service");
-const { FORMAT, VERSION, guidedOriginPath, kinds, disabledRules, HrConfigurationError, readHrConfiguration, portableValues, storageDate, confirmRule } = require("./hr-configuration-format.service");
+const { FORMAT, VERSION, kinds, disabledRules, HrConfigurationError, readHrConfiguration, portableValues, storageDate, confirmRule } = require("./hr-configuration-format.service");
 
 const audience = "gusto-hr-configuration";
 const secret = () => createHmac("sha256", process.env.JWT_SECRET).update(audience + "/v1").digest();
@@ -18,7 +18,7 @@ async function destination(restaurantId, session, ownerId) {
   if (typeof restaurantId !== "string" || !mongoose.isObjectIdOrHexString(restaurantId)) {
     throw new HrConfigurationError("Restaurant de destination invalide.");
   }
-  const restaurant = await Restaurant.findById(restaurantId).select("name owner_id options.employees +hrConfigurationRevision").session(session).lean();
+  const restaurant = await Restaurant.findById(restaurantId).select("name owner_id employees options.employees +hrConfigurationRevision").session(session).lean();
   if (!restaurant) throw new HrConfigurationError("Restaurant introuvable.", 404);
   if (ownerId && String(restaurant.owner_id) !== ownerId) throw new HrConfigurationError("Accès réservé au propriétaire de ce restaurant.", 403);
   if (restaurant.options?.employees !== true) throw new HrConfigurationError("Le module Gestion du personnel doit être actif.", 409);
@@ -35,7 +35,7 @@ function storedValues(kind, values) {
 
 async function settings(restaurant, session) {
   const records = await Input.find({ ...scope(restaurant), kind: { $in: kinds } })
-    .select("kind date values revision").sort({ date: -1, _id: 1 }).session(session).lean();
+    .select("kind date values revision settingsSave").sort({ date: -1, _id: 1 }).session(session).lean();
   return records.map((item) => ({ ...item, values: storedValues(item.kind, item.values) }));
 }
 
@@ -50,12 +50,12 @@ function describeValues(kind, item) {
 function publicImport(batch) {
   return { id: String(batch._id), effect: batch.effect, source: batch.source, createdAt: batch.createdAt, restoredAt: batch.restoredAt,
     kinds: batch.changes.map(({ kind }) => kind), effects: Object.fromEntries(batch.changes.map(({ kind, effect }) => [kind, effect || batch.effect])),
-    canRestore: !batch.restoredAt && batch.effect >= futureDate() };
+    canRestore: !batch.source?.settingsSave && !batch.restoredAt && batch.effect >= futureDate() };
 }
 
 async function listImports(restaurantId, ownerId) {
   const restaurant = await destination(restaurantId, undefined, ownerId);
-  const batches = await Import.find({ restaurant: restaurant._id }).sort({ createdAt: -1 }).limit(15).lean();
+  const batches = await Import.find({ restaurant: restaurant._id, "source.settingsSave": { $ne: true } }).sort({ createdAt: -1 }).limit(15).lean();
   return { target: target(restaurant), minimumDate: futureDate(), batches: batches.map(publicImport) };
 }
 
@@ -65,7 +65,7 @@ async function exportConfiguration(restaurantId) {
   const today = toLocalDateKey(new Date());
   const rules = Object.fromEntries(kinds.map((kind) => {
     // Report weeks are selected by their Monday and monthly meal settings by their month.
-    const date = kind === "rules" ? today.slice(0, 7) : today;
+    const date = today;
     const current = currentAt(records, kind, date);
     const values = describeValues(kind, current);
     const financial = kind === "rules" && values?.amount != null;
@@ -101,7 +101,7 @@ async function exportBackup({ restaurantId, batchId }) {
 
 const dateHints = { rules: "Choisissez le premier du mois.", leaveRules: "Choisissez le premier du mois.",
   overtime: "Choisissez un lundi.", hoursRules: "Choisissez un lundi." };
-function compareRules(configuration, effects, records, questionnaireEdits) {
+function compareRules(configuration, effects, records) {
   return Object.entries(configuration.rules).map(([kind, rule]) => {
     const effect = effects[kind];
     const date = storageDate(kind, effect);
@@ -109,19 +109,22 @@ function compareRules(configuration, effects, records, questionnaireEdits) {
     const exact = date !== null && current?.date === date ? current : null;
     const later = records.findLast((item) => item.kind === kind && item.date > (date ?? effect));
     const previous = describeValues(kind, current);
-    const preserved = Boolean(questionnaireEdits && !questionnaireEdits.includes(kind) && (current || later));
     const financialReview = kind === "rules" && rule.values?.amount != null && !rule.review;
     const hasExistingMealAmount = kind === "rules" && rule.preserveUnspecified && rule.values?.amount === null && previous?.amount != null;
     const conflictingMealMode = hasExistingMealAmount && previous.mode !== rule.values.mode;
     if (hasExistingMealAmount && !conflictingMealMode) {
       rule = { ...rule, values: { ...rule.values, amount: previous.amount } };
     }
-    if (kind === "absenceRules" && (rule.preserveUnspecified || rule.origin.path === guidedOriginPath) &&
+    if (kind === "rules" && rule.values?.mode === "combined" && previous?.mode === "combined" &&
+        !Object.hasOwn(rule.values, "takenCriteria") && Object.hasOwn(previous, "takenCriteria")) {
+      rule = { ...rule, values: { ...rule.values, takenCriteria: previous.takenCriteria } };
+    }
+    if (kind === "absenceRules" && rule.preserveUnspecified &&
         rule.values && Object.keys(rule.values.categories).length) {
       const categories = { ...previous?.categories };
       for (const [type, proposed] of Object.entries(rule.values.categories)) {
         const prior = categories[type];
-        categories[type] = { payer: proposed.payer ?? prior?.payer ?? null, meal: proposed.meal ?? prior?.meal ?? null };
+        categories[type] = { ...prior, ...proposed, payer: proposed.payer ?? prior?.payer ?? null, meal: proposed.meal ?? prior?.meal ?? null };
       }
       rule = { ...rule, values: { categories } };
     }
@@ -130,15 +133,11 @@ function compareRules(configuration, effects, records, questionnaireEdits) {
     if (hasExistingMealAmount && !conflictingMealMode) {
       reason = ["Le montant unitaire déjà enregistré dans Gusto est conservé.", reason].filter(Boolean).join(" ");
     }
-    const changingCounter = kind === "hoursRules" && rule.origin.path === guidedOriginPath && rule.values?.start;
+    const changingCounter = kind === "hoursRules" && rule.values?.start;
     const changesCounterOpening = changingCounter && previous?.start && previous.start !== rule.values.start;
     const reopensCounter = changingCounter && !previous?.start && records.some((item) =>
       item.kind === kind && item.date < date && item.values?.start);
-    if (preserved) {
-      action = "unchanged";
-      reason = "Le réglage enregistré est conservé. Ouvrez cette famille pour choisir de le modifier.";
-      rule = { ...rule, status: "confirmed", values: previous ?? describeValues(kind, later), note: null };
-    } else if (rule.status !== "confirmed") {
+    if (rule.status !== "confirmed") {
       action = "skipped";
       reason = rule.status === "to_confirm" ? "Confirmation métier requise avant activation." : "Valeur indisponible.";
     } else if (current && !previous) {
@@ -162,19 +161,16 @@ function compareRules(configuration, effects, records, questionnaireEdits) {
     } else if (date === null) {
       action = "blocked";
       reason = dateHints[kind];
-    } else if (questionnaireEdits && exact) {
-      reason = [`La version enregistrée à cette date (${effect}) sera remplacée après confirmation.`, reason].filter(Boolean).join(" ");
     }
     return { kind, date, effect, previousDate: current?.date ?? null, previous, rule, action, reason, financialReview,
-      ...(preserved && { preserved }),
       snapshot: { current, later }, exact };
   });
 }
 
-function makePlan({ restaurant, configuration, effects, records, questionnaireEdits }) {
-  const comparison = compareRules(configuration, effects, records, questionnaireEdits);
+function makePlan({ restaurant, configuration, effects, records }) {
+  const comparison = compareRules(configuration, effects, records);
   const stamp = digest({ target: target(restaurant), revision: restaurant.hrConfigurationRevision ?? 0,
-    configuration, effects, questionnaireEdits, state: comparison.map(({ snapshot, action }) => ({ snapshot, action })) });
+    configuration, effects, state: comparison.map(({ snapshot, action }) => ({ snapshot, action })) });
   return { stamp, comparison };
 }
 
@@ -190,10 +186,10 @@ function inputFile(input, effect, dates) {
   return { configuration, effects };
 }
 
-async function previewImport({ restaurantId, actor, ownerId, configuration: input, effect, effects: dates, questionnaireEdits }) {
+async function previewImport({ restaurantId, actor, ownerId, configuration: input, effect, effects: dates }) {
   const { configuration, effects } = inputFile(input, effect, dates);
   const restaurant = await destination(restaurantId, undefined, ownerId);
-  const { stamp, comparison } = makePlan({ restaurant, configuration, effects, records: await settings(restaurant), questionnaireEdits });
+  const { stamp, comparison } = makePlan({ restaurant, configuration, effects, records: await settings(restaurant) });
   const token = comparison.some(({ action }) => action === "apply")
     ? jwt.sign({ restaurantId, actor, stamp }, secret(), { audience, expiresIn: "20m", algorithm: "HS256" }) : null;
   return { target: target(restaurant), effect, effects, token, metadata: configuration.metadata,
@@ -236,23 +232,23 @@ async function transaction(work) {
   }
 }
 
-async function applyImport({ restaurantId, actor, ownerId, beforeApply, configuration: input, effect, effects: dates, token, confirmed, questionnaireEdits }) {
+async function applyImport({ restaurantId, actor, ownerId, configuration: input, effect, effects: dates, token, confirmed }) {
   if (confirmed !== true) throw new HrConfigurationError("Confirmez explicitement l’import de cette configuration RH.");
   const { configuration, effects } = inputFile(input, effect, dates);
   const claims = checkedToken(token, restaurantId, actor);
   return transaction(async (session) => {
     inputFile(configuration, effect, effects);
     const restaurant = await destination(restaurantId, session, ownerId);
-    const { stamp, comparison } = makePlan({ restaurant, configuration, effects, records: await settings(restaurant, session), questionnaireEdits });
+    const { stamp, comparison } = makePlan({ restaurant, configuration, effects, records: await settings(restaurant, session) });
     if (stamp !== claims.stamp) throw stale();
     const pending = comparison.filter(({ action }) => action === "apply");
     if (!pending.length) throw stale();
-    if (beforeApply) await beforeApply(session);
     await lock(restaurant, session);
     const changes = [];
     for (const { kind, date, effect, rule, exact, snapshot } of pending) {
       const id = exact?._id || `${restaurantId}:restaurant:${kind}:${date}`;
-      const values = validateValues(kind, rule.values, date);
+      const localEmployees = kind === "rules" && snapshot.current?.values?.employeeIds;
+      const values = validateValues(kind, localEmployees ? { ...rule.values, employeeIds: localEmployees } : rule.values, date);
       const revision = (exact?.revision ?? 0) + 1;
       if (exact) {
         const result = await Input.updateOne({ ...scope(restaurant), _id: id, revision: exact.revision },
@@ -261,7 +257,7 @@ async function applyImport({ restaurantId, actor, ownerId, beforeApply, configur
       } else {
         await Input.create([{ _id: id, restaurant: restaurant._id, kind, date, values, revision, updatedBy: actor }], { session });
       }
-      changes.push({ id, kind, date, effect, workflow: questionnaireEdits ? "guided" : "import", origin: rule.origin, review: rule.review, before: exact && { values: exact.values, revision: exact.revision },
+      changes.push({ id, kind, date, effect, workflow: "import", origin: rule.origin, review: rule.review, before: exact && { values: exact.values, revision: exact.revision },
         previousEffective: snapshot.current && { date: snapshot.current.date, values: snapshot.current.values }, after: { values, revision } });
     }
     const [batch] = await Import.create([{ restaurant: restaurant._id, actor, effect: changes.map((item) => item.effect).sort()[0],
@@ -295,4 +291,5 @@ async function restoreImport({ restaurantId, batchId, actor, ownerId, confirmed 
   });
 }
 
-module.exports = { listImports, exportConfiguration, exportBackup, previewImport, reviewRule, applyImport, restoreImport, destination, futureDate, settings };
+module.exports = { listImports, exportConfiguration, exportBackup, previewImport, reviewRule, applyImport, restoreImport,
+  destination, futureDate, settings, lock, transaction };

@@ -6,6 +6,9 @@ const {
   toLocalDateKey,
 } = require("./time-clock.service");
 
+const defaultClockRules = Object.freeze({ enabled: true, earlyIn: "clocked", lateIn: "clocked",
+  earlyOut: "clocked", lateOut: "clocked", roundMinutes: 0, pause: "plannedFallback" });
+
 function hasRecordedBreak(breaks) {
   return breaks?.some(({ startAt, endAt }) => startAt && endAt && new Date(endAt) > new Date(startAt)) ?? false;
 }
@@ -23,6 +26,7 @@ function payrollSchedule(session, override = session.payroll) {
     clockOutAt,
     absent: Boolean(override?.absent),
     usePlannedPause,
+    ...(override?.paidBreaks && { paidBreaks: true }),
     plannedBreakMinutes: usePlannedPause && !hasRecordedBreak(session.breaks) && !hasRecordedBreak(breaks) && Number.isFinite(planned)
       ? Math.max(0, Math.round(planned)) : 0,
     pauseMinutesByDay: (override?.pauseMinutesByDay || []).map(({ date, minutes }) => ({ date, minutes })),
@@ -45,10 +49,15 @@ function payrollDayShares(schedule) {
     const plannedPause = Math.min(plannedRemaining, day.grossMinutes);
     plannedRemaining -= plannedPause;
     const minutes = schedule.pauseMinutesByDay.find((item) => item.date === day.date)?.minutes;
-    const breakMinutes = minutes ?? (day.breakMinutes + plannedPause);
+    const pause = minutes ?? (day.breakMinutes + plannedPause);
+    const breakMinutes = schedule.paidBreaks ? 0 : pause;
     return {
       ...day,
       breakMinutes,
+      ...(schedule.paidBreaks && {
+        effectiveBreakMinutes: pause,
+        effectiveWorkedMinutes: schedule.absent ? 0 : Math.max(0, day.grossMinutes - pause),
+      }),
       workedMinutes: schedule.absent ? 0 : Math.max(0, day.grossMinutes - breakMinutes),
     };
   });
@@ -80,6 +89,7 @@ function suggestedPayroll(session, rule) {
     if (extra > 0) schedule.pauseMinutesByDay.push({ date: day.date, minutes: day.breakMinutes + extra });
     remaining -= extra;
   }
+  if (rule.paidBreaks) schedule.paidBreaks = true;
   return schedule;
 }
 
@@ -183,5 +193,5 @@ function buildPayrollOverlapQuery(from, to) {
   };
 }
 
-module.exports = { needsClockRuleReview, suggestedPayroll, payrollSchedule, payrollDayShares, payrollDays,
+module.exports = { defaultClockRules, needsClockRuleReview, suggestedPayroll, payrollSchedule, payrollDayShares, payrollDays,
   auditPayrollPauses, buildPayrollOverlapQuery, payrollConflicts, payrollOverlapMessage };

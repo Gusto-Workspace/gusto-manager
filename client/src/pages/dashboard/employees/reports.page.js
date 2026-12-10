@@ -21,7 +21,7 @@ export default function ReportsPage() {
         <main className="tablet:ml-[88px] bg-lightGrey text-darkBlue min-w-0 flex-1 p-3 mobile:p-6 flex flex-col gap-6 min-h-screen">
           <Settings dataLoading={context.dataLoading} setDataLoading={context.setDataLoading}
             closeEditing={context.closeEditing} setRestaurantData={context.setRestaurantData} restaurantData={restaurant} />
-          {canManage ? <PersonnelReport key={restaurant._id} restaurantId={restaurant._id} /> :
+          {canManage ? <PersonnelReport key={restaurant._id} restaurantId={restaurant._id} owner={context.userConnected?.role === "owner"} /> :
             <NoAvailable dataLoading={context.dataLoading} />}
         </main>
       </div>

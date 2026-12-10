@@ -368,7 +368,6 @@ test("Pointeuse endpoints on an isolated loopback MongoDB database", {
     const reportPath = "/restaurants/:restaurantId/employees/reports";
     const authorization = auth(owner, "owner", restaurantId);
     const request = (method, path, options) => call(method, path, { restaurantId, authorization, ...options });
-    const settings = reportPath + "/inputs/:kind/:date";
     const revision = (session) => ({ expectedRevision: session.__v, expectedUpdatedAt: session.updatedAt.toISOString() });
     const signature = { strokes: [{ points: [{ x: 0.1, y: 0.2 }, { x: 0.5, y: 0.6 }] }] };
     const stamp = (d, time) => `${d}T${time}:00+01:00`;
@@ -427,13 +426,10 @@ test("Pointeuse endpoints on an isolated loopback MongoDB database", {
         employment: { contractualUnit: "week", contractualValue: weekly || 35, contractType: "CDI" } }],
     })));
 
-    const configure = async (kind, values, date = "2026-10-19") => {
-      const saved = await request("put", settings, { kind, date, body: { revision: 0, values } });
-      assert.equal(saved.status, 200, JSON.stringify(saved.data));
-      const { data } = await request("get", settings, { kind, date });
-      assert.equal(data.revision, 1);
-      for (const [key, value] of Object.entries(values)) assert.deepEqual(data.values[key], value);
-    };
+    const configure = (kind, values, date = "2026-10-19") => PersonnelReportInput.collection.insertOne({
+      _id: `${restaurantId}:restaurant:${kind}:${date}`, restaurant: restaurantId, kind, date, values,
+      revision: 1, updatedBy: "fixture",
+    });
     const clockRule = { enabled: true, earlyIn: "planned", lateIn: "planned", earlyOut: "clocked", lateOut: "clocked",
       roundMinutes: 0, pause: "clocked" };
     await configure("clockRules", clockRule);
@@ -482,11 +478,12 @@ test("Pointeuse endpoints on an isolated loopback MongoDB database", {
           assert.equal(amended.automaticPayroll.clockOutAt.toISOString(), new Date(events.at(-1)[1]).toISOString());
           const reopened = await request("get", reportPath, { query: filters });
           assert.equal(reopened.data.rows[0].values.paid, paid);
-          assert.equal(reopened.data.rows[0].values.referenceWorked, 0);
-          assert.equal(reopened.data.rows[0].values.mealsDue, 0);
+          assert.equal(reopened.data.rows[0].values.referenceWorked, null);
+          assert.ok(reopened.data.rows[0].notes.some(({ section }) => section === "clock"));
+          assert.equal(reopened.data.rows[0].values.mealsDue, null);
           const pendingExport = await request("post", reportPath + "/export/excel", { body: filters });
           const pendingDetail = parseXlsxSheets(pendingExport.data)[2];
-          assert.equal(pendingDetail.rows.length, 1);
+          assert.equal(pendingDetail.rows.filter((row) => row.includes("Travail")).length, 0);
           stored = amended;
         }
         if (!example.bulk) {
@@ -522,8 +519,8 @@ test("Pointeuse endpoints on an isolated loopback MongoDB database", {
       const { values, weeklyHours } = report.data.rows[0];
       assert.equal(values.paid ?? null, paid);
       assert.equal(values.paidBreak ?? null, paid === null ? null : paidBreak);
-      assert.equal(values.referenceWorked, paid ?? 0);
-      assert.equal(values.mealsDue, paid === null ? 0 : 2 * shifts.length);
+      assert.equal(values.referenceWorked, paid);
+      assert.equal(values.mealsDue, paid === null ? null : 2 * shifts.length);
       if (example.weekly || paid === null) assert.equal(weeklyHours["2026-W45"].retainedWeek, paid);
       if (sessions.length) assert.equal(values.clockBreak, rawBreak);
       if (example.late) assert.equal(values.late, example.late);
@@ -549,8 +546,16 @@ test("Pointeuse endpoints on an isolated loopback MongoDB database", {
       }
       assert.equal(total("Heures Travaillées (h)"), paid ?? 0);
       assert.equal(total("Pause (h)"), paidBreak);
-      assert.equal(Math.round(summaryValue("Heures travaillées retenues (h)") * 60), paid ?? 0);
-      assert.equal(summaryValue("Repas Dûs"), paid === null ? 0 : 2 * shifts.length);
+      const retainedHours = summaryValue("Heures travaillées retenues (h)");
+      if (paid === null) {
+        assert.ok(retainedHours == null || retainedHours === "");
+        assert.ok(lines.some((line) => line.includes("À vérifier")));
+      } else {
+        assert.equal(Math.round(retainedHours * 60), paid);
+      }
+      const mealsDue = summaryValue("Repas Dûs");
+      if (paid === null) assert.ok(mealsDue == null || mealsDue === "");
+      else assert.equal(mealsDue, 2 * shifts.length);
       if (example.weekly || paid === null) {
         const week = employeeSheet.rows.find(([title]) => title?.startsWith("Semaine 45 ·"));
         if (paid === null) assert.ok(week[11] == null || week[11] === "");
@@ -581,7 +586,8 @@ test("Pointeuse endpoints on an isolated loopback MongoDB database", {
       assert.equal(status, 200);
       assert.equal(headers["Cache-Control"], "private, no-store");
       assert.equal(data.rows.length, 2);
-      assert.equal(data.totals.paid, 240);
+      assert.equal(data.rows.find((row) => row.employee.id === String(alice)).values.paid, 240);
+      assert.equal(data.totals.paid, null);
       assert.ok(data.rows.some((row) => row.values.payrollCode === "0003"));
       assert.equal((await call("get", reportPath, { query: filters, authorization: auth(alice, "employee") })).status, 200);
       assert.equal((await call("get", reportPath, { query: filters, authorization: auth(bob, "employee") })).status, 403);
@@ -592,7 +598,7 @@ test("Pointeuse endpoints on an isolated loopback MongoDB database", {
       const scoped = await call("get", reportPath, { query: { ...filters, employeeId: String(outside) } });
       assert.deepEqual(scoped.data.rows, []);
       const otherSite = await call("get", reportPath, { query: filters, restaurantId: other, authorization: auth(owner, "owner", other) });
-      assert.equal(otherSite.data.totals.paid, 120);
+      assert.equal(otherSite.data.rows.find((row) => row.employee.id === String(alice)).values.paid, 120);
       const excel = await call("post", reportPath + "/export/excel", { body: { ...filters, employeeId: String(alice) } });
       assert.equal(excel.status, 200);
       assert.match(excel.headers["Content-Disposition"], /rapport-rh-restaurant-fictif-2025-01-01-au-2025-01-31/);
@@ -605,30 +611,10 @@ test("Pointeuse endpoints on an isolated loopback MongoDB database", {
         { $unset: { "restaurantProfiles.$.options.employees": "", "restaurantProfiles.$.employment.payrollCode": "" } });
     }
   });
-  await t.test("RH input revisions, employee membership and restaurant meal rules are enforced", async () => {
+  await t.test("RH input revisions and employee membership are enforced", async () => {
     const reportPath = "/restaurants/:restaurantId/employees/reports";
-    const rulesPath = reportPath + "/inputs/rules/:date";
-    const settingsPath = reportPath + "/inputs/:kind/:date";
     const inputPath = reportPath + "/inputs/:employeeId/:kind/:date";
     const ids = { employeeId: String(alice), kind: "variables", date: "2025-03" };
-    const rulesOptions = { date: "2025-03", body: { revision: 0, values: { mode: "indemnities", basis: "days", quantity: 2 } } };
-    assert.equal((await call("put", rulesPath, { ...rulesOptions, authorization: auth(accountant, "accountant") })).status, 403);
-    assert.equal((await call("put", rulesPath, rulesOptions)).status, 200);
-    assert.equal((await call("get", rulesPath, { date: "2025-04" })).data.values.quantity, 2);
-    assert.equal((await call("get", rulesPath, { date: "2025-02" })).data.revision, 0);
-    const leaveSettings = {
-      kind: "leaveRules", date: "-", body: { revision: 0, values: {
-        startMonth: "2025-03", referenceMonth: 6, unit: "businessDays", excludeHolidays: true, preserveCarry: true,
-        assimilated: ["paid_leave"],
-      } },
-    };
-    assert.equal((await call("put", settingsPath, { ...leaveSettings, authorization: auth(accountant, "accountant") })).status, 403);
-    assert.equal((await call("put", settingsPath, leaveSettings)).status, 200);
-    assert.equal((await call("get", settingsPath, leaveSettings)).data.values.referenceMonth, 6);
-    assert.equal((await call("get", settingsPath, { kind: "overtime", date: "2025-03-04" })).status, 400);
-    assert.equal((await call("put", settingsPath, { kind: "overtime", date: "2025-03-03",
-      body: { revision: 0, values: { enabled: false } } })).status, 200);
-    assert.equal((await call("get", settingsPath, { kind: "overtime", date: "2025-03-10" })).data.values.enabled, false);
     const movement = { employeeId: String(alice), kind: "hoursEntry", date: "2025-03-04" };
     const saveMovement = (revision, hours) => call("put", inputPath, { ...movement, body: { revision, values: { operation: "adjust", hours } } });
     assert.equal((await saveMovement(0, 2)).status, 200);
@@ -815,12 +801,10 @@ test("Pointeuse endpoints on an isolated loopback MongoDB database", {
   const offline = vault.data.entries.find((entry) => entry.kiosk.employee.id === String(alice));
   const punch = (payload, restaurantId = restaurant) => call("post", base + "/punch", { body: payload, authorization, restaurantId });
   const retainedRule = { enabled: true, earlyIn: "clocked", lateIn: "clocked", earlyOut: "clocked", lateOut: "clocked", roundMinutes: 0, pause: "clocked" };
-  const clockSettings = "/restaurants/:restaurantId/employees/reports/inputs/:kind/:date";
   const ruleDate = toLocalDateKey(new Date(Date.now() - 86400000));
-  const settings = { kind: "clockRules", date: ruleDate };
-  assert.equal((await call("put", clockSettings, { ...settings, body: { revision: 0, values: retainedRule } })).status, 200);
-  assert.deepEqual((await call("get", clockSettings, { ...settings, date: toLocalDateKey(new Date()) })).data.values, retainedRule);
-  assert.deepEqual((await call("get", clockSettings, { ...settings, restaurantId: other, authorization: auth(owner, "owner", other) })).data.values, {});
+  const ruleId = `${restaurant}:restaurant:clockRules:${ruleDate}`;
+  await PersonnelReportInput.collection.insertOne({ _id: ruleId, restaurant, kind: "clockRules", date: ruleDate,
+    values: retainedRule, revision: 1, updatedBy: "fixture" });
   const anchor = Date.now() - 45_000;
   const actions = ["clock_in", "break_start", "break_end", "clock_out"].map((action, index) =>
     signedPunch(restaurant, keys.signing.privateKey, String(alice), offline.grant, action, new Date(anchor + index * 10_000)));
@@ -830,7 +814,7 @@ test("Pointeuse endpoints on an isolated loopback MongoDB database", {
   assert.ok(duplicate.some((response) => response.status === 201));
   assert.ok(duplicate.every((response) => [200, 201, 503].includes(response.status)));
   assert.equal((await punch(actions[0])).data.idempotentReplay, true);
-  assert.equal((await call("put", clockSettings, { ...settings, body: { revision: 1, values: { enabled: false } } })).status, 200);
+  await PersonnelReportInput.updateOne({ _id: ruleId, restaurant }, { $set: { values: { enabled: false } }, $inc: { revision: 1 } });
   for (const action of actions.slice(1)) assert.equal((await punch(action)).status, 200);
   const stored = await Session.findOne({ restaurant, employee: alice }).lean();
   assert.equal(stored.clockRule.revision, 1);
@@ -1387,11 +1371,20 @@ test("Pointeuse endpoints on an isolated loopback MongoDB database", {
     const register = await request("get", base + "/register", { query: filters });
     assert.equal(register.data.rows[0].days[0].payroll.filter(({ payrollOverlap }) => payrollOverlap).length, 2);
     const result = await request("get", reportPath, { query: filters });
-    assert.equal(result.data.payrollIssues[0].kind, "payrollOverlap");
-    for (const field of ["paid", "referenceWorked", "extra10", "night10", "counterEnd"]) {
+    assert.ok(result.data.rows[0].notes.some(({ section, message }) => section === "clock" && /chevauchent/.test(message)));
+    for (const field of ["paid", "referenceWorked", "extra10", "night10"]) {
       assert.equal(result.data.rows[0].values[field], null, field);
     }
-    assert.equal((await request("post", reportPath + "/export/excel", { body: filters })).status, 409);
+    assert.equal(result.data.rows[0].values.counterEnd, 0);
+    const closedWeek = await request("get", reportPath, { query: { ...filters, from: monday, to: "2026-11-15" } });
+    assert.equal(closedWeek.data.rows[0].values.counterEnd, null);
+    const exported = await request("post", reportPath + "/export/excel", { body: filters });
+    assert.equal(exported.status, 200);
+    const [summary, , details] = parseXlsxSheets(exported.data, { storedValuesOnly: true });
+    const paidColumn = summary.rows[2].indexOf("Heures rémunérées");
+    assert.ok(paidColumn >= 0);
+    assert.ok(summary.rows[3][paidColumn] == null || summary.rows[3][paidColumn] === "");
+    assert.ok(details.rows.some((row) => row.includes("À vérifier")));
     for (const format of ["pdf", "excel"]) {
       assert.equal((await request("post", base + "/export/" + format, { body: { ...filters, employeeIds: [String(employeeId)] } })).status, 409);
     }

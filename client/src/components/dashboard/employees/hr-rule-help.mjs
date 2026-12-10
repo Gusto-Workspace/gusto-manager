@@ -72,7 +72,6 @@ export const hrRuleHelp = {
     criteria: "Chaque condition remplie ajoute un repas, jusqu’à cinq conditions. Pour une plage, saisissez deux horaires distincts. Pour une durée, Gusto compare le travail total de la journée. À 6 h pile, « plus de 6 h » ne s’applique pas.",
   },
 };
-
 export const hrExamples = {
   clockRules: {
     enabled: "Service de 9 h à 17 h, 30 min de pause prévue et aucune pause pointée : le calcul standard retient 7 h 30.",
@@ -162,22 +161,4 @@ export const hrOptionDetails = {
     monthly: "Le nombre fixe est disponible pour un mois entier couvert par le contrat.",
     criteria: "Chaque condition d’horaire ou de durée satisfaite ajoute un repas.",
   },
-};
-
-export const hrWhereToLook = {
-  clockRules: "Prenez un service récent avec un écart ou une pause. Demandez quelle heure et quelle pause doivent être retenues pour la paie.",
-  overtime: "Prenez un contrat à temps plein, un contrat à temps partiel et un relevé de paie récent. Demandez les seuils, les taux et les absences à compter pour les tranches.",
-  hoursRules: "Consultez le dernier relevé d’heures de chaque salarié. Demandez à quel lundi reprendre le suivi et si les majorations augmentent le solde.",
-  leaveRules: "Consultez le dernier solde de congés. Il vous faut l’unité, le mois de renouvellement et les deux soldes à la date de reprise.",
-  absenceRules: "Prenez un exemple de chaque absence utilisée au restaurant. Demandez qui indemnise et si des repas restent dus pendant ces jours.",
-  rules: "Reprenez les règles actuelles du restaurant et un relevé récent. Si le mode ou la valeur d’un repas n’est pas clair, demandez comment les repas figurent en paie.",
-};
-
-export const hrDisabledOutcome = {
-  clockRules: "Gusto appliquera le calcul standard des pointages et des pauses.",
-  overtime: "Gusto arrêtera le calcul des tranches supplémentaires et complémentaires.",
-  hoursRules: "Gusto arrêtera le suivi du compteur d’heures.",
-  leaveRules: "Gusto arrêtera le calcul des nouveaux droits à congés.",
-  absenceRules: "Gusto n’appliquera plus ce tableau de payeurs et de repas par motif.",
-  rules: "Gusto arrêtera le calcul des repas dus à partir de cette règle.",
 };

@@ -5,8 +5,8 @@ import { runInNewContext } from "node:vm";
 import { test } from "node:test";
 import { Children } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { hrDependencyHints, hrProgress } from "../src/components/dashboard/employees/hr-questionnaire.mjs";
-import { annualCycleEnd, counterMovementImpact, leaveCycleRanges, reportColumnPresentation, weeklyReportPresentation } from "../src/components/dashboard/employees/personnel-report.utils.mjs";
+import { hrDependencyHints } from "../src/components/dashboard/employees/personnel-rule-fields.mjs";
+import { annualCycleEnd, counterMovementImpact, formatReportWeekSlice, leaveCycleRanges, reportColumnPresentation, weeklyReportPresentation } from "../src/components/dashboard/employees/personnel-report.utils.mjs";
 
 const require = createRequire(import.meta.url);
 const { transformSync } = require("next/dist/build/swc");
@@ -61,18 +61,6 @@ const button = (tree, label) => find(tree, ({ type, props }) =>
   type === "button" && Children.toArray(props.children).some((child) => typeof child === "string" && child.includes(label)));
 const input = (tree, type) => find(tree, (entry) => entry.type === "input" && entry.props.type === type);
 
-test("l’avancement distingue les règles actives et programmées sans compter une famille deux fois", () => {
-  const state = hrProgress({
-    active: { clockRules: {}, overtime: {} },
-    planned: { overtime: {}, rules: {} },
-    missingKinds: ["leaveRules", "absenceRules", "hoursRules"],
-  });
-  assert.equal(state.total, 3);
-  assert.deepEqual(state.configured.map(([key]) => key), ["clockRules", "overtime"]);
-  assert.deepEqual(state.scheduled.map(([key]) => key), ["rules"]);
-  assert.equal(state.remaining.length, 3);
-});
-
 test("les indications de saisie couvrent les dépendances sans modifier les contrats de données", () => {
   assert.deepEqual(Object.keys(hrDependencyHints("overtime", { ordinary: 35, firstEnd: 34, nightRate: 0 })), ["firstEnd", "nightStart", "nightEnd"]);
   assert.ok(hrDependencyHints("rules", { basis: "criteria", criteria: [{ start: "12:00", end: "" }] }).criteria);
@@ -87,7 +75,10 @@ test("les indications de saisie couvrent les dépendances sans modifier les cont
 test("les deux bases hebdomadaires et les indisponibilités sont présentées séparément", () => {
   const actual = weeklyReportPresentation({ retainedWeek: 2400, breakdown: { source: "hybrid", worked: 2460, credited: 60 } });
   assert.deepEqual(actual, { trackingSource: "Planning", bandsSource: "Planning et pointages validés", usedForBands: 2520, different: true, reason: null });
-  assert.equal(weeklyReportPresentation({}, { partialPeriod: true }).reason, "Fin de semaine hors de la période affichée");
+  assert.equal(weeklyReportPresentation({}, { partialPeriod: true }).reason, null);
+  assert.equal(formatReportWeekSlice("2026-12-28", "2026-12-31"), "Du 28 au 31 décembre");
+  assert.equal(formatReportWeekSlice("2026-12-28", "2027-01-03"), "Du 28 décembre au 3 janvier");
+  assert.equal(formatReportWeekSlice("2026-11-30", "2026-11-30"), "Le 30 novembre");
   assert.equal(weeklyReportPresentation({}, { source: "validated", needsValidation: true }).reason, "Pointages manquants ou à valider");
   assert.equal(weeklyReportPresentation({ retainedWeek: 0, breakdown: { source: "planning", worked: 0, credited: 0 } }).usedForBands, 0);
 });
@@ -106,7 +97,7 @@ test("les formulaires individuels distinguent dates du cycle et mouvements de so
 test("le formulaire direct conserve les montants de repas après chargement et sauvegarde", async () => {
   const settings = { "./personnel-report.utils.mjs": await import("../src/components/dashboard/employees/personnel-report.utils.mjs"),
     "./hr-rule-help.mjs": await import("../src/components/dashboard/employees/hr-rule-help.mjs"),
-    "./hr-questionnaire.mjs": await import("../src/components/dashboard/employees/hr-questionnaire.mjs"),
+    "./personnel-rule-fields.mjs": await import("../src/components/dashboard/employees/personnel-rule-fields.mjs"),
     "./planning-grid.utils.mjs": {}, "../_shared/use-dialog-backdrop": () => ({}), "next/link": () => null,
     "../../../../public/locales/fr/planning.json": {}, "../time-clock/time-clock.utils": {} };
   for (const [mode, amount] of [["indemnities", 4.5], ["tickets", 0], ["combined", 3.25], ["basket", 60], [null, null]]) {
@@ -160,8 +151,7 @@ test("le parcours Skello exige une vérification manuelle et affiche les décisi
     },
     "../_shared/utils/admin-auth.utils": { getAdminAuthConfig: () => ({}) },
     "./hr-configuration.admin.component": () => null,
-    "../../employees/hr-questionnaire.employees.component": () => null,
-    "../../employees/hr-questionnaire.mjs": await import("../src/components/dashboard/employees/hr-questionnaire.mjs"),
+    "../../employees/personnel-rule-fields.mjs": await import("../src/components/dashboard/employees/personnel-rule-fields.mjs"),
   }, { restaurantId: "test" });
   await button(importDialog.render(), "Importer un rapport RH Skello").props.onClick();
   input(importDialog.render(), "file").props.onChange({ target: { files: [new File(["données fictives"], "rapport.xlsx")] } });
@@ -200,7 +190,7 @@ test("la fiche ouvre le solde enregistré à sa date réelle", async () => {
     "./personnel-report.utils.mjs": { formatReportValue: (value) => value },
     "../../../../public/locales/fr/planning.json": {},
     "./hr-rule-help.mjs": await import("../src/components/dashboard/employees/hr-rule-help.mjs"),
-    "./hr-questionnaire.mjs": await import("../src/components/dashboard/employees/hr-questionnaire.mjs"),
+    "./personnel-rule-fields.mjs": await import("../src/components/dashboard/employees/personnel-rule-fields.mjs"),
     "../time-clock/time-clock.utils": { getAuthConfig: (config) => config },
   }, { kind: "leave", employeeName: "Camille Exemple", baseUrl: "/api/test/inputs/employee" });
   assert.equal(input(endBalance.render(), "date").props.disabled, true);
@@ -208,34 +198,6 @@ test("la fiche ouvre le solde enregistré à sa date réelle", async () => {
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(input(endBalance.render(), "date").props.value, date);
   assert.ok(find(endBalance.render(), ({ props }) => props.url === `/api/test/inputs/employee/leave/${date}`));
-});
-
-test("les paramètres RH ouvrent chaque version programmée en consultation à sa date exacte", async () => {
-  const active = { date: "2026-10-01", values: { mode: "indemnities" } };
-  const planned = { date: "2026-12-01", values: { mode: "tickets" } };
-  const dialog = renderComponent("employees/personnel-report-input.employees.component.js", {
-    axios: { get: async () => ({ data: { active: { rules: active }, planned: { rules: planned },
-      scheduled: { rules: [planned, { date: "2027-01-01", values: { mode: "basket" } }] }, missingKinds: ["overtime"] } }) },
-    "../_shared/use-dialog-backdrop": () => ({}),
-    "./planning-grid.utils.mjs": { parisPlanningDateKey: () => "2026-11-24" },
-    "./personnel-report.utils.mjs": {},
-    "../../../../public/locales/fr/planning.json": {},
-    "./hr-rule-help.mjs": await import("../src/components/dashboard/employees/hr-rule-help.mjs"),
-    "./hr-questionnaire.mjs": await import("../src/components/dashboard/employees/hr-questionnaire.mjs"),
-    "../time-clock/time-clock.utils": { getAuthConfig: (config) => config },
-  }, { kind: "settings", baseUrl: "/api/reports/inputs", overviewUrl: "/api/hr-configuration/draft",
-    from: "2026-11-01", initialDate: "2026-11" });
-  dialog.render();
-  dialog.effects.forEach((effect) => effect());
-  await new Promise((resolve) => setImmediate(resolve));
-  const tree = dialog.render();
-  assert.ok(button(tree, "En vigueur depuis le 01/10/2026"));
-  assert.ok(button(tree, "Programmé le 01/12/2026"));
-  button(tree, "Programmé le 01/01/2027").props.onClick();
-  const displayed = find(dialog.render(), ({ props }) => props.url === "/api/reports/inputs/rules/2027-01");
-  assert.equal(displayed.props.readOnly, true);
-  button(dialog.render(), "Heures supplémentaires et majorations").props.onClick();
-  assert.equal(find(dialog.render(), ({ type, props }) => type === "p" && props.children === "À compléter. Aucune version enregistrée.").type, "p");
 });
 
 test("l’activation confirme le destinataire et propose le renvoi des mêmes identifiants après un échec", async () => {

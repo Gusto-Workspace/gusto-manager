@@ -21,10 +21,12 @@ export default function ClockManagement({ restaurantId, root, onBusyChange }) {
   const [legacy, setLegacy] = useState(0);
   const [recoveryCount, setRecoveryCount] = useState(0);
   const [pendingRevoke, setPendingRevoke] = useState(null);
+  const pairingDeadline = (info?.devices || []).reduce((deadline, device) => device.activatedAt
+    ? deadline : Math.max(deadline, Date.parse(device.pairingExpiresAt) || 0), 0);
 
   const load = useCallback(async (signal) => {
     const { data } = await axios.get(`${root}/devices`, getAuthConfig({ signal }));
-    setInfo(data);
+    if (!signal?.aborted) setInfo(data);
   }, [root]);
 
   const readLocal = useCallback(async () => {
@@ -41,6 +43,21 @@ export default function ClockManagement({ restaurantId, root, onBusyChange }) {
     readLocal().catch(() => setRecoveryCount(getFailedPunchesForRestaurant(restaurantId).length));
     return () => controller.abort();
   }, [load, readLocal, restaurantId]);
+
+  useEffect(() => {
+    if (busy || pairingDeadline <= Date.now()) return;
+    const controller = new AbortController();
+    const delay = () => Math.min(5000, Math.max(0, pairingDeadline - Date.now()));
+    async function refresh() {
+      await load(controller.signal).catch(() => {});
+      if (!controller.signal.aborted && pairingDeadline > Date.now()) timer = window.setTimeout(refresh, delay());
+    }
+    let timer = window.setTimeout(refresh, delay());
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [busy, pairingDeadline, load]);
 
   async function run(operation, success) {
     if (busy) return;

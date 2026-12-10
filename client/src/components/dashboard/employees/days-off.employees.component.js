@@ -12,6 +12,7 @@ import { getAuthConfig } from "../time-clock/time-clock.utils";
 import { employeeDirectoryEntry, employeeProfile, directoryPath } from "./employee-directory.utils.mjs";
 import { EmployeeAvatar } from "./list.employees.component";
 import { isLeaveShiftRecord, parisPlanningTime } from "./planning-grid.utils.mjs";
+import useAbsenceOptions from "./use-absence-options";
 import {
   conflictKey, filterLeaveRequests, leaveDateKey, leaveDateLabel, leaveDuration,
   leaveDurations, leaveFormInterval, leavePeriod, leaveStatuses, plannedLeaveDuration, requestCreationTime,
@@ -34,7 +35,7 @@ function StatusBadge({ status, administrative }) {
   </span>;
 }
 
-export function LeaveForm({ entry, people, categoryLabel, categories, selectedEmployeeId, endpoint, onSaved, onClose, personal = false }) {
+export function LeaveForm({ entry, people, categoryLabel, restaurantId, selectedEmployeeId, endpoint, onSaved, onClose, personal = false }) {
   const [form, setForm] = useState(() => {
     const request = entry.request;
     const today = leaveDateKey(new Date());
@@ -53,6 +54,9 @@ export function LeaveForm({ entry, people, categoryLabel, categories, selectedEm
   const [error, setError] = useState("");
   const absence = entry.mode === "absence";
   const edit = Boolean(entry.request);
+  const options = useAbsenceOptions(restaurantId, personal);
+  const previousType = entry.request?.absenceType;
+  const categories = [...new Set([...(options.types || []), ...(previousType ? [previousType] : [])])];
   const person = people.find(({ id }) => id === form.employeeId);
   const interval = leaveFormInterval(form);
   const shifts = person?.shifts || [];
@@ -71,7 +75,7 @@ export function LeaveForm({ entry, people, categoryLabel, categories, selectedEm
 
   async function submit(event) {
     event.preventDefault();
-    if (!person || !interval || busy) return;
+    if (!person || !interval || !options.types || busy) return;
     setBusy(true);
     setError("");
     const baseUrl = endpoint(person.id, absence ? "shifts" : "leave-requests");
@@ -81,7 +85,7 @@ export function LeaveForm({ entry, people, categoryLabel, categories, selectedEm
     } : form;
     try {
       const { data } = await axios[edit ? "put" : "post"](
-        edit ? `${baseUrl}/${entry.request._id}` : baseUrl, payload, getAuthConfig(),
+        edit ? `${baseUrl}/${entry.request._id}` : baseUrl, payload, getAuthConfig(personal ? { params: { scope: "personal" } } : {}),
       );
       onSaved(person.id, data, absence ? "Absence enregistrée dans le planning." : edit ? "Demande modifiée." : "Demande enregistrée.");
     } catch (failure) {
@@ -106,11 +110,13 @@ export function LeaveForm({ entry, people, categoryLabel, categories, selectedEm
           </label>}
           <label className="grid gap-1 text-sm font-semibold">
             Type d’absence
-            <select className={control} value={form.absenceType} onChange={(event) => change("absenceType", event.target.value)}>
+            <select className={control} disabled={!options.types} value={form.absenceType} onChange={(event) => change("absenceType", event.target.value)}>
               <option value="">Non précisé</option>
               {categories.map((category) => <option key={category} value={category}>{categoryLabel(category)}</option>)}
             </select>
           </label>
+          {!options.types && (options.error ? <button type="button" className="text-left text-sm text-blue underline"
+            onClick={options.retry}>Réessayer de charger les motifs</button> : <span role="status">Chargement des motifs…</span>)}
           <label className="grid gap-1 text-sm font-semibold midTablet:col-span-2">
             Durée
             <select className={control} value={form.type} onChange={(event) => change("type", event.target.value)}>
@@ -142,7 +148,7 @@ export function LeaveForm({ entry, people, categoryLabel, categories, selectedEm
         {error && <p role="alert" className="rounded-lg bg-[#fff0ed] p-3 text-sm text-[#943d34]">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className={button} disabled={busy} onClick={onClose}>Fermer</button>
-          <button type="submit" disabled={!person || !interval || busy || (absence && collisions.length > 0)} className={primary}>
+          <button type="submit" disabled={!person || !interval || !options.types || busy || (absence && collisions.length > 0)} className={primary}>
             {busy ? "Enregistrement…" : absence ? "Enregistrer l’absence" : edit ? "Enregistrer les changements" : "Créer la demande"}
           </button>
         </div>
@@ -445,7 +451,7 @@ export default function DaysOffEmployeesComponent() {
           {mode === "requests" ? "Aucune demande de congé pour cette sélection." : "Aucune absence au planning pour cette sélection."}
         </p>}
       </div>
-      {dialog?.kind === "form" && <LeaveForm entry={dialog} people={people} categoryLabel={categoryLabel} categories={categories}
+      {dialog?.kind === "form" && <LeaveForm entry={dialog} people={people} categoryLabel={categoryLabel} restaurantId={restaurantId}
         selectedEmployeeId={selectedPerson?.id} endpoint={endpoint} onSaved={save} onClose={closeDialog} />}
       {dialogItem && <LeaveDetail key={dialog.id} item={dialogItem} restaurantName={restaurant.name} categoryLabel={categoryLabel}
         endpoint={endpoint} onSaved={save} onClose={closeDialog} onEdit={() => setDialog({

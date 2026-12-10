@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 const Employee = require("../../models/employee.model");
 const PlanningAction = require("../../models/planning-action.model");
 const { resolvePlanningAbsence } = require("./planning-absence.service");
+const { isAbsenceAllowed } = require("./planning-absence-policy.service");
 const { assertPlanningUnlocked, planningFence } = require("./planning-period.service");
 const { readWorkDetails } = require("./planning-shift.service");
 const { enqueueEmployeeAssetDeletions } = require("./employee-asset-deletion.service");
@@ -256,12 +257,19 @@ async function applyPlanningAction(restaurant, rosterIds, body, isLeaveShift) {
       ), session);
       const deletedAssets = [];
       const used = new Set();
+      const verifiedAbsenceTypes = new Set();
       for (const entry of entries) {
         const target = employees.get(entry.targetEmployeeId);
         const { holder, shift } = readSource(employees, entry);
         const moving = operation === "move";
         if (isLeaveShift(shift)) {
           if (operation === "copy") {
+            if (!verifiedAbsenceTypes.has(shift.absenceType)) {
+              if (!await isAbsenceAllowed(restaurant, shift.absenceType, { session })) {
+                throw failure(409, "Ce motif est désactivé pour les nouvelles absences.", { date: entry.date });
+              }
+              verifiedAbsenceTypes.add(shift.absenceType);
+            }
             target.additions.push(copyAbsence(shift, entry));
             continue;
           }

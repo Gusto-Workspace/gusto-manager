@@ -8,6 +8,7 @@ const {
 const { plannedMinutes } = require("./planning-shift.service");
 const { computeMealAllowance } = require("./meal-allowance.service");
 const { payrollDays } = require("./time-clock-payroll.service");
+const { clockMealProposal, mealRuleAt, mealEligible, planMealProposal } = require("./taken-meals.service");
 
 function employeeIdentity(employee, restaurantId) {
   const { id, firstname, lastname, post } = getEmployeeDisplay(employee, restaurantId);
@@ -26,7 +27,7 @@ function latestCorrectionNote(changes) {
   return latest;
 }
 
-function publicSession(session, source, date, note) {
+function publicSession(session, source, date, note, meals) {
   return {
     id: session.id,
     updatedAt: session.updatedAt,
@@ -41,6 +42,7 @@ function publicSession(session, source, date, note) {
     isPartialForDay: session.isPartialForDay,
     mealCount: session.dayTotals.mealCount,
     mealEditable: date === (session.businessDate || toLocalDateKey(session.clockInAt)),
+    ...meals,
     note,
     breaks: session.breaks.map(({ id, startAt, endAt, durationMinutes }) => ({
       id, startAt, endAt, durationMinutes,
@@ -102,7 +104,7 @@ function assignPlannedServices(sessions, shifts, attendance, now = new Date()) {
   });
 }
 
-function buildRegisterRows({ employees, sessions, absences = [], restaurantId, startDate, endDate, openingHours }) {
+function buildRegisterRows({ employees, sessions, absences = [], restaurantId, startDate, endDate, openingHours, mealRules = [] }) {
   const groups = new Map();
   const roster = new Map(employees.map((employee) => [String(employee._id), employee]));
   const attendance = new Map(absences.map((item) => [shiftAttendanceKey(item.employee, item.shift, item.shiftDate), item]));
@@ -145,6 +147,9 @@ function buildRegisterRows({ employees, sessions, absences = [], restaurantId, s
         breakMinutes: shift.breakMinutes || 0,
         ...(!absence && {
           mealCount: shiftMealCount(shift, openingHours, mark),
+          ...(shift.mealsTaken != null && { mealsTaken: shift.mealsTaken }),
+          ...(Array.isArray(shift.mealWindows) && { mealWindows: shift.mealWindows }),
+          ...(!mark?.absent && { mealProposal: planMealProposal(mealRules, identity.id, shift) }),
         }),
       };
       for (let day = date < startDate ? startDate : date; day <= last && day <= endDate; day = addDaysToDateKey(day, 1)) {
@@ -154,7 +159,19 @@ function buildRegisterRows({ employees, sessions, absences = [], restaurantId, s
     }
 
     const now = new Date();
-    const employeeSessions = assignPlannedServices(groups.get(identity.id) || [], profile?.shifts, attendance, now);
+    const raw = groups.get(identity.id) || [];
+    const employeeSessions = assignPlannedServices(raw, profile?.shifts, attendance, now);
+    const mealsBySession = new Map(raw.map((session) => {
+      const rule = mealRuleAt(mealRules, session.businessDate || toLocalDateKey(session.clockInAt));
+      if (rule?.mode !== "combined" || !rule.takenCriteria?.length || !mealEligible(rule, identity.id)) return [String(session._id), {}];
+      const review = session.reviews?.at(-1);
+      return [String(session._id), {
+        mealReviewEnabled: true,
+        mealsTaken: session.mealCountOverride,
+        mealWindows: review?.type === "validated" ? review.mealWindows : undefined,
+        mealProposal: clockMealProposal(mealRules, session),
+      }];
+    }));
     const sessionById = new Map(employeeSessions.map((item) => [String(item._id), item]));
     const notesById = new Map(employeeSessions.map((item) => [
       String(item._id), latestCorrectionNote([...(item.adjustments || []), ...(item.payrollAdjustments || [])]),
@@ -178,7 +195,8 @@ function buildRegisterRows({ employees, sessions, absences = [], restaurantId, s
           breakMinutes: day.totalBreakMinutes,
           mealCount: day.mealCount,
           anomalies: day.anomalies,
-          sessions: day.sessions.map((session) => publicSession(session, sessionById.get(session.id), day.date, notesById.get(session.id))),
+          sessions: day.sessions.map((session) => publicSession(session, sessionById.get(session.id), day.date,
+            notesById.get(session.id), mealsBySession.get(session.id))),
           payroll: (payrollByDate.get(day.date) || []).map((item) => ({ ...item, note: notesById.get(item.id) })),
         };
       }),

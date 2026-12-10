@@ -271,7 +271,10 @@ test("RH configuration previews, applies, reports and restores only in the selec
   assert.equal((await request(path, { confirmed: true })).status, 409);
   assert.equal((await (await targets(date)).json()).targets[String(employee)].hasCounter, false);
 
-  const previousAbsences = { sick_leave: { payer: "thirdParty", meal: 2 } };
+  const previousAbsences = { sick_leave: { payer: "thirdParty", meal: 2 },
+    paid_leave: { payer: "employer", meal: null, enabled: false } };
+  const mergedAbsences = { ...previousAbsences, ...lesArtistes.rules.absenceRules.values.categories,
+    paid_leave: { payer: "employer", meal: 2, enabled: false } };
   await Input.insertMany([
     row(target, "absenceRules", "-", { categories: previousAbsences }),
     row(target, "hoursRules", "-", { start: old.toISODate(), enhanced: true }),
@@ -286,15 +289,15 @@ test("RH configuration previews, applies, reports and restores only in the selec
   await Input.updateOne({ _id: futureMeal._id }, { $set: { values: { mode: "basket", amount: 5 } } });
   const blocked = await inspect(sample);
   assert.equal(blocked.rules.find(({ kind }) => kind === "rules").action, "blocked");
-  await Input.updateOne({ _id: futureMeal._id }, { $set: { values: { ...futureMeal.values, amount: 5 } } });
+  const takenCriteria = [{ start: "11:30", end: "14:30", quantity: 1 }];
+  await Input.updateOne({ _id: futureMeal._id }, { $set: { values: { ...futureMeal.values, amount: 5, takenCriteria } } });
   const selective = await inspect(sample);
   const imported = await request(`${base}/apply`, { ...sample, confirmed: true, token: selective.token });
   assert.equal(imported.status, 200);
   assert.deepEqual((await imported.json()).batch.kinds, ["clockRules", "rules", "absenceRules", "hoursRules"]);
   assert.deepEqual((await current("clockRules", tomorrow)).values, lesArtistes.rules.clockRules.values);
-  assert.deepEqual((await current("rules", mealDate)).values, { ...lesArtistes.rules.rules.values, amount: 5 });
-  assert.deepEqual((await current("absenceRules", date)).values.categories,
-    { ...previousAbsences, ...lesArtistes.rules.absenceRules.values.categories });
+  assert.deepEqual((await current("rules", mealDate)).values, { ...lesArtistes.rules.rules.values, amount: 5, takenCriteria });
+  assert.deepEqual((await current("absenceRules", date)).values.categories, mergedAbsences);
   assert.deepEqual((await current("hoursRules", date)).values, { start: null, enhanced: false });
   assert.equal(await Input.countDocuments({ restaurant: target, kind: { $in: ["overtime", "leaveRules"] } }), 0);
   assert.equal((await (await targets(date)).json()).targets[String(employee)].hasCounter, false);
@@ -350,8 +353,7 @@ test("RH configuration previews, applies, reports and restores only in the selec
   assert.deepEqual(afterCompletion.filter(({ _id }) => previousIds.has(_id) && _id !== absenceId),
     priorInputs.filter(({ _id }) => _id !== absenceId));
   assert.deepEqual((await current("absenceRules", date)).values.categories, {
-    ...previousAbsences, ...lesArtistes.rules.absenceRules.values.categories,
-    family_event: { payer: "employer", meal: 1 }, paid_leave: { payer: "employer", meal: 0 },
+    ...mergedAbsences, family_event: { payer: "employer", meal: 1 }, paid_leave: { payer: "employer", meal: 0, enabled: false },
   });
   const completedAgain = await inspect(completed);
   assert.equal(completedAgain.token, null);

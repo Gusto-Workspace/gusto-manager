@@ -4,7 +4,6 @@ const { isValidDateKey } = require("./time-clock.service");
 
 const FORMAT = "gusto.hr-configuration";
 const VERSION = 1;
-const guidedOriginPath = "Assistant de configuration RH Gusto";
 const definitions = {
   clockRules: ["enabled", "earlyIn", "lateIn", "earlyOut", "lateOut", "roundMinutes", "pause"],
   overtime: ["enabled", "source", "ordinary", "firstEnd", "secondEnd", "firstRate", "secondRate", "lastRate",
@@ -46,7 +45,8 @@ const observationValue = (value) => value === null || typeof value === "boolean"
 
 function portableValues(kind, values) {
   if (!record(values)) return null;
-  const normalized = validateValues(kind, values, datedSamples[kind] || "-");
+  const portable = kind === "rules" ? Object.fromEntries(Object.entries(values).filter(([field]) => field !== "employeeIds")) : values;
+  const normalized = validateValues(kind, portable, datedSamples[kind] || "-");
   if (!normalized) return null;
   if (kind !== "overtime") return normalized;
   const { paidLeaveDays = null, ...rest } = normalized;
@@ -57,8 +57,12 @@ function portableValues(kind, values) {
 function strictValues(kind, values) {
   if (!record(values)) return false;
   let fields = definitions[kind];
-  if (kind === "overtime" && values.enabled === false) fields = ["enabled", "paidLeaveDays"];
-  if (kind === "clockRules" && values.enabled === false) fields = ["enabled"];
+  if (kind === "rules" && Object.hasOwn(values, "takenCriteria")) fields = [...fields, "takenCriteria"];
+  if (kind === "overtime" && values.enabled === false) fields = ["enabled", "paidLeaveDays", ...(values.workdays != null ? ["workdays", "weekdays"] : [])];
+  if (kind === "clockRules") {
+    if (values.enabled === false) fields = ["enabled"];
+    else if (values.paidBreaks === true) fields = [...fields, "paidBreaks"];
+  }
   if (kind === "leaveRules" && values.startMonth === null) fields = ["startMonth"];
   if (!exactKeys(values, fields)) return false;
   // Comparing the canonical form also rejects unexpected nested members, coercion and discarded values.
@@ -114,7 +118,8 @@ function confirmRule(input, { kind, values, reason, confirmed }, on) {
   if (!Object.hasOwn(configuration.rules, kind) ||
       (rule.status === "confirmed" && !(kind === "rules" && rule.values?.amount != null && !rule.review)) ||
       confirmed !== true || !text(reason, 500) ||
-      !record(values) || Object.keys(values).some((field) => !definitions[kind].includes(field))) {
+      !record(values) || Object.keys(values).some((field) => !definitions[kind].includes(field) &&
+        !(kind === "clockRules" && field === "paidBreaks") && !(kind === "rules" && field === "takenCriteria"))) {
     throw new HrConfigurationError("Renseignez et justifiez la règle avant de la confirmer.");
   }
   const normalized = portableValues(kind, values);
@@ -127,4 +132,4 @@ function confirmRule(input, { kind, values, reason, confirmed }, on) {
     { ...rule, status: "confirmed", values: normalized, review: { on, reason } } } });
 }
 
-module.exports = { FORMAT, VERSION, guidedOriginPath, kinds, definitions, disabledRules, HrConfigurationError, readHrConfiguration, portableValues, storageDate, confirmRule };
+module.exports = { FORMAT, VERSION, kinds, definitions, disabledRules, HrConfigurationError, readHrConfiguration, portableValues, storageDate, confirmRule };

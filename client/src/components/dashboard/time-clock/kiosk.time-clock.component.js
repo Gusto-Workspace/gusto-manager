@@ -56,16 +56,23 @@ export default function TimeClockKiosk() {
 
   useEffect(() => {
     let mounted = true;
-    const code = new URLSearchParams(window.location.hash.slice(1)).get("association");
-    if (code) {
+    function readPairingLink() {
+      const code = new URLSearchParams(window.location.hash.slice(1)).get("association");
+      if (!code) return;
       setPairing(code);
+      setError("");
       window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
     }
+    readPairingLink();
+    window.addEventListener("hashchange", readPairingLink);
     getClockDevice()
       .then((stored) => { if (mounted) setDevice(stored); })
       .catch(() => { if (mounted) setError("Le stockage de la tablette est inaccessible."); })
       .finally(() => { if (mounted) setReady(true); });
-    return () => { mounted = false; };
+    return () => {
+      mounted = false;
+      window.removeEventListener("hashchange", readPairingLink);
+    };
   }, []);
 
   useEffect(() => {
@@ -157,10 +164,11 @@ export default function TimeClockKiosk() {
     setError("");
     try {
       const next = await pairClockDevice(pairing.trim());
+      goHome();
       setDevice(next);
       setBlocked(false);
       setReachable(true);
-      setPairing(null);
+      setPairing((current) => current === pairing ? null : current);
     } catch (failure) {
       setError(failure.response?.data?.message || failure.message || "Impossible d’associer cette tablette.");
     } finally {

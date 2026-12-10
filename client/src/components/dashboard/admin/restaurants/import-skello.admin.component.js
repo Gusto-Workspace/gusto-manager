@@ -4,8 +4,7 @@ import axios from "axios";
 import { FileSpreadsheet, Upload, X } from "lucide-react";
 import { getAdminAuthConfig } from "../_shared/utils/admin-auth.utils";
 import HrConfigurationAdminComponent from "./hr-configuration.admin.component";
-import HrQuestionnaire from "../../employees/hr-questionnaire.employees.component";
-import { formatHrDate } from "../../employees/hr-questionnaire.mjs";
+import { formatHrDate } from "../../employees/personnel-rule-fields.mjs";
 
 const outline = "rounded-xl border border-darkBlue/15 bg-white px-3 py-2 text-sm font-semibold text-darkBlue hover:bg-darkBlue/5 disabled:opacity-50";
 const primary = "rounded-xl bg-blue px-3 py-2 text-sm font-semibold text-white hover:bg-blue/90 disabled:opacity-50";
@@ -230,7 +229,6 @@ export default function ImportSkelloAdminComponent({ restaurantId, disabled }) {
         </div>
         <div className="grid content-between gap-2">
           <p className="text-sm text-darkBlue/75">Reprenez les règles avec le restaurateur et complétez les informations manquantes étape par étape.</p>
-          <HrQuestionnaire key={restaurantId} restaurantId={restaurantId} admin disabled={disabled} className={importAction} />
         </div>
       </div>
     </section>

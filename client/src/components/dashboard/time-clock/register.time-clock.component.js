@@ -319,10 +319,10 @@ export default function TimeClockRegister({ restaurantId, employees: restaurantE
     });
   }
 
-  function reviewService(person, date, { session, shift, validated }) {
+  function reviewService(person, date, { session, shift, validated, mealsTaken }) {
     if (session) {
       return save(`sessions/${session.id}/review`, "put", {
-        validated, expectedUpdatedAt: session.updatedAt ?? undefined, expectedRevision: session.revision,
+        validated, expectedUpdatedAt: session.updatedAt ?? undefined, expectedRevision: session.revision, mealsTaken,
       });
     }
     return save(`employees/${person.id}/shifts/${shift.id}/attendance`, "put", {

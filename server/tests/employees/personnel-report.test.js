@@ -3,8 +3,9 @@ const { test } = require("node:test");
 const { DateTime } = require("luxon");
 const { buildPersonnelReport, validateReportFilters } = require("../../services/employees/personnel-report.service");
 const { buildPersonnelReportWorkbook } = require("../../services/excel/render-personnel-report-workbook.service");
+const { parseXlsxSheets } = require("../../services/dish-card-import.service");
+const { calculateLeaveCounter } = require("../../services/employees/personnel-report-counters.service");
 const { validateValues, validInputDate, withStoredMealAmount, calculateReportMeals } = require("../../services/employees/personnel-report-pay.service");
-const { reportIssues } = require("../../services/employees/hr-payroll-readiness.service");
 
 const date = (value) => DateTime.fromISO(value, { zone: "Europe/Paris" }).toJSDate();
 const restaurant = { name: "Restaurant fictif", opening_hours: [] };
@@ -28,6 +29,75 @@ function report({ from = "2026-11-01", to = "2026-11-30", employee, sessions = [
   return buildPersonnelReport({ restaurant, restaurantId, employees: employee ? [employee] : [],
     sessions, attendance, planningDays, filters: { from, to, ...filters }, inputs, asOf, detail: true });
 }
+
+test("the historical bridge continues January accrual without writing a new January opening", () => {
+  const normal = { startMonth: "2027-01", unit: "businessDays", referenceMonth: 6, excludeHolidays: false,
+    preserveCarry: true, assimilated: ["paid_leave"], weekdays: null };
+  const future = { date: "2027-01-01", values: normal };
+  const historical = { date: "2026-12-01", values: { ...normal, startMonth: "2026-12" },
+    leaveBackfill: { next: future.date, acquisition: normal.startMonth } };
+  const params = { versions: [future, historical], snapshots: new Map([["2026-11-30", { previousBalance: 3, currentBalance: 4 }]]),
+    contractStart: "2026-10-01", reportEnd: "2027-01-31", asOf: "2027-01-31",
+    shifts: [{ start: date("2026-12-02T09:00") }, { start: date("2027-01-05T09:00") }], isHoliday: () => false,
+    absences: [{ type: "paid_leave", unit: "full", start: date("2026-12-14"), end: date("2026-12-15") }] };
+  const { status, balance } = calculateLeaveCounter(params);
+  assert.equal(status, "automatic");
+  assert.equal(balance.previousUsed, 1);
+  assert.equal(balance.currentAcquired, 9);
+  assert.equal(balance.leaveAvailable, 11);
+  const changedUnit = { ...future, values: { ...normal, unit: "workdays" } };
+  assert.equal(calculateLeaveCounter({ ...params, versions: [changedUnit, historical] }).status, "needsOpening");
+});
+
+test("an imported opening supports accrual from its own date without inventing a contract start", () => {
+  const employee = profileEmployee(workWeek("2026-11-02", [7]), [], { contractualUnit: "week", contractualValue: 21 });
+  delete employee.restaurantProfiles[0].snapshot.dateOnPost;
+  const rule = { startMonth: "2026-11", referenceMonth: 6, unit: "businessDays", excludeHolidays: false,
+    preserveCarry: true, assimilated: ["paid_leave"], weekdays: null };
+  const opening = { ...input("leave", "2026-10-31", { previousBalance: 3, currentBalance: 4 }), source: "skello" };
+  const inputs = [input("leaveRules", "2026-11-01", rule), opening];
+  const { values, leaveStatus } = report({ employee, inputs }).rows[0];
+  assert.equal(values.contractStart, null);
+  assert.equal(values.weeklyHours, 21);
+  assert.equal(values.currentBalance, 6.5);
+  assert.equal(values.leaveAvailable, 9.5);
+  assert.equal(leaveStatus, "automatic");
+  assert.equal(report({ employee, inputs: inputs.slice(0, 1) }).rows[0].leaveStatus, "missingContract");
+});
+test("a report without collective rules exports available data and leaves payroll variables empty", () => {
+  const employee = profileEmployee([{ _id: "shift", start: date("2026-11-03T08:00"), end: date("2026-11-03T12:00") }]);
+  const result = report({ employee });
+  const sheets = parseXlsxSheets(buildPersonnelReportWorkbook(result));
+  const rows = sheets[0].rows;
+  assert.equal(sheets.length, 5);
+  assert.equal(rows[3][rows[2].indexOf("Repas Dûs")], "");
+  assert.ok(result.rows[0].notes.some(({ section }) => section === "rules"));
+  assert.equal(result.rows[0].values.planned, 240);
+  assert.ok(sheets.find(({ name }) => name === "Détails").rows.some((row) => row.includes("À vérifier")));
+});
+
+test("a paid break remains visible as a punch and is included in pay without increasing effective night work", () => {
+  const { suggestedPayroll } = require("../../services/employees/time-clock-payroll.service");
+  const start = "2026-11-03T22:00", end = "2026-11-04T02:00";
+  const entry = session("paid-break", start, end, {
+    breaks: [{ startAt: date("2026-11-03T23:30"), endAt: date("2026-11-04T00:00") }],
+    reviews: [{ type: "validated" }],
+  });
+  entry.automaticPayroll = suggestedPayroll(entry, { enabled: true, earlyIn: "clocked", lateIn: "clocked",
+    earlyOut: "clocked", lateOut: "clocked", roundMinutes: 0, pause: "clocked", paidBreaks: true });
+  const employee = profileEmployee([], [], { contractualUnit: "week", contractualValue: 35, contractType: "CDI" });
+  const values = { enabled: true, source: "validated", ordinary: 35, firstEnd: 39, secondEnd: 43, firstRate: 10,
+    secondRate: 20, lastRate: 50, complementBand: 10, complementFirstRate: 10, complementLastRate: 25,
+    workdays: 5, weekdays: null, creditedAbsences: [], nightStart: "22:00", nightEnd: "07:00", nightRate: 0,
+    sundayRate: null, holidayRate: null };
+  const result = report({ employee, sessions: [entry], inputs: [{ kind: "overtime", date: "2026-11-02", values }] });
+  assert.equal(result.rows[0].values.clockBreak, 30);
+  assert.equal(result.rows[0].values.paidBreak, 0);
+  assert.equal(result.rows[0].values.paid, 240);
+  assert.equal(result.rows[0].values.night0, 210);
+  const [summary] = parseXlsxSheets(buildPersonnelReportWorkbook(result));
+  assert.equal(Number(summary.rows[3][summary.rows[2].indexOf("Heures rémunérées")]), 4);
+});
 
 test("the report uses the same planned, clocked, and payroll values as the register", () => {
   const employee = profileEmployee([
@@ -55,7 +125,7 @@ test("the report uses the same planned, clocked, and payroll values as the regis
   assert.deepEqual(output.rows[0].weeklyHours["2026-W45"], {
     provisional: false, planned: 340, plannedBreak: 20, draft: 120, gross: 345, clockBreak: 10,
     worked: 335, workedDays: 2, paid: 320, paidBreak: 25, delta: -20,
-    exceptional: null, counterVariation: null,
+    workedInPeriod: 340, workInPeriodIncomplete: false, workedWeek: 340, exceptional: null, periodBands: null, counterVariation: null,
     contractWeek: 2340, paidAbsences: { employer: 0, thirdParty: 0, incomplete: false },
     plannedWeek: 340, plannedWeekCredit: 0, retainedWeek: 340, plannedWeekSurplus: null,
   });
@@ -145,7 +215,7 @@ test("weekly planning, retained hours and Excel overtime recalculate on each res
   assert.equal(run(otherId, [rule(6)], "2027-02-06").rows[0].weeklyHours[week].retainedWeek, undefined);
   const workbook = entries(buildPersonnelReportWorkbook(first));
   assert.match(workbook["xl/worksheets/sheet1.xml"], /S5 \(Heures supp\.\/compl\.\)/);
-  assert.match(workbook["xl/worksheets/sheet2.xml"], /Semaine 5 · Heures retenues, absences comprises/);
+  assert.match(workbook["xl/worksheets/sheet2.xml"], /Semaine 5 · Heures retenues/);
 });
 
 test("Sunday premiums use the Paris calendar window for retained overnight services", () => {
@@ -192,7 +262,7 @@ test("Sunday premiums in validated mode use the corrected interval through the r
   assert.equal(values.sunday50, 190);
 });
 
-test("Excel keeps weekly shift details and limits night premiums to the selected period", () => {
+test("Excel includes only selected civil days in weekly work and premium details", () => {
   const employee = profileEmployee([1, 2].map((day) => ({ _id: `shift-${day}`,
     start: date(`2027-02-0${day}T22:00`), end: date(`2027-02-0${day}T23:00`) })), [],
   { contractualUnit: "week", contractualValue: 35 });
@@ -201,18 +271,19 @@ test("Excel keeps weekly shift details and limits night premiums to the selected
   }));
   const data = report({ employee, from: "2027-02-02", to: "2027-02-07", inputs: [rules] });
   assert.equal(data.rows[0].weeklyHours["2027-W5"].retainedWeek, 120);
+  assert.equal(data.rows[0].weeklyHours["2027-W5"].workedInPeriod, 60);
   assert.equal(data.rows[0].values.night0, 60);
   const file = entries(buildPersonnelReportWorkbook(data))["xl/worksheets/sheet3.xml"];
   assert.match(file, /<c r="R2" s="4"><v>1<\/v>/);
-  assert.doesNotMatch(file, /<c r="Z2"[^>]*><v>/);
-  assert.match(file, /<c r="Z3" s="4"><v>1<\/v>/);
+  assert.match(file, /<c r="Z2" s="4"><v>1<\/v>/);
+  assert.doesNotMatch(file, /<c r="R3"[^>]*><v>/);
 
   employee.restaurantProfiles[0].shifts = [{ _id: "holiday",
     start: date("2027-05-01T22:00"), end: date("2027-05-01T23:00") }];
   const holidayRules = input("overtime", "2027-04-26", { ...rules.values, countHolidays: true });
   const april = report({ employee, from: "2027-04-26", to: "2027-04-30", inputs: [holidayRules] });
   const details = entries(buildPersonnelReportWorkbook(april))["xl/worksheets/sheet3.xml"];
-  assert.match(details, /<c r="Y2" s="4"><v>1<\/v>/);
+  assert.doesNotMatch(details, /<c r="Y2"[^>]*><v>/);
   assert.doesNotMatch(details, /<c r="Z2"[^>]*><v>/);
 });
 
@@ -222,6 +293,35 @@ function workWeek(monday, lengths) {
     return { _id: start.toISO(), start: start.toJSDate(), end: start.plus({ hours: length }).toJSDate() };
   });
 }
+
+test("adjacent reports share the weekly threshold and export only their own work and premiums", () => {
+  const shifts = [...workWeek("2026-12-28", [10, 10, 10, 10, 2])];
+  const employee = profileEmployee(shifts, [], { contractualUnit: "week", contractualValue: 35 });
+  const rule = input("overtime", "2026-12-28", { ...overtimeRules, source: "planning", planningAttribution: "shiftStart" });
+  const run = (from, to, inputs = [rule], sessions = []) => report({ from, to, employee, inputs, sessions, asOf: "2027-01-04" });
+  const december = run("2026-12-28", "2026-12-31");
+  const january = run("2027-01-01", "2027-01-03");
+  const full = run("2026-12-28", "2027-01-03");
+  const week = "2026-W53";
+  assert.deepEqual([december, january, full].map(({ rows: [row] }) => [row.weeklyHours[week].workedInPeriod,
+    row.weeklyHours[week].workedWeek, row.values.extra10, row.values.extra20, row.weekStatus[week].partialPeriod]), [
+    [2400, 2520, 240, 60, true], [120, 2520, 0, 120, true], [2520, 2520, 240, 180, false],
+  ]);
+  for (const [data, workHours, days] of [[december, 40, 4], [january, 2, 1]]) {
+    const [summary, , details] = parseXlsxSheets(buildPersonnelReportWorkbook(data));
+    const workColumn = summary.rows[2].findIndex((label) => /^S53 \(\d{2}\//.test(label));
+    assert.equal(Number(summary.rows[3][workColumn]), workHours);
+    assert.equal(details.rows.filter((row) => row.includes("Travail")).length, days);
+  }
+  const validatedRule = { ...rule, values: { ...rule.values, source: "validated", planningAttribution: null } };
+  const validated = shifts.slice(0, 4).map(({ _id, start, end }) => ({ _id: `clock-${_id}`, employee: employeeId,
+    shift: _id, clockInAt: start, clockOutAt: end, status: "closed", breaks: [], reviews: [{ type: "validated" }] }));
+  const pending = run("2026-12-28", "2026-12-31", [validatedRule], validated).rows[0];
+  assert.equal(pending.values.referenceWorked, 2400);
+  assert.equal(pending.weeklyHours[week].workedWeek, null);
+  assert.equal(pending.values.extra10, null);
+  assert.equal(pending.weekStatus[week].needsValidation, true);
+});
 
 test("weekly planning shows complete ISO weeks net of breaks without overtime rules", () => {
   const employee = profileEmployee([
@@ -296,6 +396,11 @@ test("a weekly counter carries earlier work and a dated opening, with recorded p
   const { values } = report({ employee, inputs, from: "2026-11-09", to: "2026-11-15" }).rows[0];
   assert.deepEqual([values.counterStart, values["2026-W46"], values.counterChanges, values.counterEnd, values.recoveryBalance],
     [120, -180, 30, -30, 60]);
+
+  const short = report({ employee, inputs, from: "2026-11-09", to: "2026-11-11", asOf: "2026-11-11" }).rows[0];
+  assert.equal(short.values["2026-W46"], null);
+  assert.equal(short.values.counterEnd, 150);
+  assert.ok(short.notes.some(({ section, message }) => section === "counters" && message.includes("semaines terminées")));
 });
 
 test("dated counter rules preserve closed weeks and apply premiums prospectively", () => {
@@ -311,6 +416,21 @@ test("dated counter rules preserve closed weeks and apply premiums prospectively
   assert.deepEqual(closed(current), closed(old));
   const { values } = report({ employee, from: "2026-11-09", to: "2026-11-15", inputs: current }).rows[0];
   assert.deepEqual([values.counterStart, values["2026-W46"], values.counterEnd], [480, 198, 678]);
+});
+
+test("resuming the same hour counter carries the balance across disabled weeks", () => {
+  const employee = profileEmployee([
+    ...workWeek("2026-11-02", [8, 8, 8, 7, 7]),
+    ...workWeek("2026-11-16", [7, 7, 7, 7, 7]),
+  ], [], { contractualUnit: "week", contractualValue: 35 });
+  const inputs = [
+    input("hoursRules", "2026-11-02", { start: "2026-11-02", enhanced: false }),
+    input("hoursRules", "2026-11-09", { start: null, enhanced: false }),
+    input("hoursRules", "2026-11-16", { start: "2026-11-02", enhanced: false }),
+    input("hoursEntry", "2026-11-01", { operation: "reset", hours: 2 }),
+  ];
+  const { values } = report({ employee, inputs, from: "2026-11-16", to: "2026-11-22" }).rows[0];
+  assert.deepEqual([values.counterStart, values.counterEnd], [300, 300]);
 });
 
 test("a dated absence rule affects meals and splits a multi-day absence by its actual payer", () => {
@@ -631,6 +751,25 @@ test("a verified historical service contributes once to the report and does not 
   assert.match(files["xl/worksheets/sheet3.xml"], /<v>4\.5<\/v>/);
 });
 
+test("a recorded zero overrides an imported service meal without changing its source quantity", () => {
+  const day = "2026-11-08";
+  const employee = profileEmployee([], [], { contractualUnit: "week", contractualValue: 35 });
+  const historical = input("historicalWork", day, { source: "skello", version: 2, services: [{
+    start: `${day}T18:00:00+01:00`, end: `${day}T23:00:00+01:00`, breakMinutes: 30, worked: 270,
+    mealsDue: 2, mealsTaken: 1,
+  }] });
+  const meal = input("rules", "2026-11", { mode: "combined", basis: "days", quantity: 2, amount: 4.4 });
+  const run = (extra = []) => report({ employee, from: day, to: day, inputs: [historical, meal, ...extra] }).rows[0];
+  assert.equal(run().values.benefits, 1);
+  assert.equal(run().values.mealCost, null);
+  const corrected = run([input("meals", day, { taken: 0 })]);
+  assert.equal(corrected.values.benefits, 0);
+  assert.equal(corrected.values.mealsDue, 2);
+  assert.equal(corrected.values.mealCost, 0);
+  assert.equal(corrected.mealDays[0].taken, 0);
+  assert.equal(corrected.days[0].sourceServices[0].mealsTaken, 1);
+});
+
 test("a configured report keeps timed sick leave in the weekly total and mensalizes structural hours for a full month", () => {
   const employee = profileEmployee(workWeek("2026-11-02", [8, 8, 8, 8]), [
     { _id: "sick", start: date("2026-11-06T08:00"), end: date("2026-11-06T16:00"),
@@ -646,6 +785,36 @@ test("a configured report keeps timed sick leave in the weekly total and mensali
   assert.equal(data.values.normalHours, 60);
   assert.equal(data.values.exceptional, 0);
   assert.equal(data.values.structural10, 1040);
+});
+
+test("December structural hours use the configured fixed monthly or calendar basis", () => {
+  const from = "2026-12-01", to = "2026-12-31";
+  for (const [volume, fixed, calendar] of [[21, 0, 0], [35, 0, 0], [39, 1040, 1104], [44, 2340, 2484]]) {
+    const employee = profileEmployee([], [], { contractualUnit: "week", contractualValue: volume });
+    for (const [structuralMonthly, expected] of [[true, fixed], [false, calendar]]) {
+      const inputs = [input("overtime", "2026-11-30", { ...overtimeRules, source: "planning", structuralMonthly })];
+      const { values } = report({ employee, from, to, inputs }).rows[0];
+      assert.equal(values.structural, expected, `${volume} h · ${structuralMonthly}`);
+      assert.equal(values.exceptional, 0);
+    }
+  }
+});
+
+test("contract-independent premiums remain available before the contract dates are established", () => {
+  const employee = profileEmployee([], [], { contractualUnit: "week", contractualValue: 21 });
+  delete employee.restaurantProfiles[0].snapshot.dateOnPost;
+  const validated = { reviews: [{ type: "validated" }] };
+  const sessions = [session("night", "2026-11-03T22:00", "2026-11-04T02:00", validated)];
+  const inputs = [input("overtime", "2026-11-02", { ...overtimeRules, source: "hybrid", nightRate: 0,
+    nightStart: "22:00", nightEnd: "07:00" })];
+  const row = report({ employee, sessions, inputs, from: "2026-11-02", to: "2026-11-15" }).rows[0];
+  assert.equal(row.values.contractStart, null);
+  assert.equal(row.values.weeklyHours, 21);
+  assert.equal(row.values.referenceWorked, 240);
+  assert.equal(row.values.night0, 240);
+  assert.equal(row.weekStatus["2026-W45"].missingContractStart, true);
+  assert.equal(row.weekStatus["2026-W46"].missingContractStart, false);
+  assert.equal(row.weeklyHours["2026-W46"].breakdown.target, 1260);
 });
 
 test("Excel preserves five sheets and grouped headers, encodes typed dates and hours, and never creates formulas", () => {
@@ -690,6 +859,18 @@ test("the hybrid overtime basis can differ from the tracking total without chang
   assert.equal(run("hybrid", "2026-11-06").weekStatus[week].partialPeriod, true);
 });
 
+test("the employee sheet exports the settled weekly premium bands", () => {
+  const from = "2026-11-02", to = "2026-11-08";
+  const employee = profileEmployee(workWeek(from, [8, 8, 8, 8, 8]), [], { contractualUnit: "week", contractualValue: 35 });
+  const inputs = [input("overtime", from, { ...overtimeRules, source: "planning" })];
+  const result = report({ employee, from, to, inputs });
+  const sheet = parseXlsxSheets(buildPersonnelReportWorkbook(result)).find(({ name }) => name === "Fiche employés");
+  const headers = sheet.rows.find((row) => row[0] === "Date");
+  const week = sheet.rows.find((row) => row[0]?.startsWith("Semaine 45"));
+  assert.equal(week[headers.findIndex((value) => value?.startsWith("Dont Heures Supp. Exceptionnelles 10%"))], 4);
+  assert.equal(week[headers.findIndex((value) => value?.startsWith("Dont Heures Supp. Exceptionnelles 20%"))], 1);
+});
+
 test("meal reference amounts survive an omitted field, with explicit null and mode changes respected", () => {
   const day = "2026-11-02";
   for (const mode of ["tickets", "indemnities"]) {
@@ -707,15 +888,4 @@ test("meal reference amounts survive an omitted field, with explicit null and mo
     assert.equal(run(rule).mealDays[0].cost, 4.5);
     assert.equal(run(cleared).mealDays[0].cost, null);
   }
-});
-
-test("export blockers identify the scoped employee, service, date and period without adding a condition", () => {
-  const from = "2026-11-02", to = "2026-11-08";
-  const shift = { _id: "service", start: date(`${from}T09:00`), end: date(`${from}T17:00`) };
-  const employee = profileEmployee([shift]);
-  const data = { report: { rows: [{ employee: { id: employeeId } }] }, employees: [employee], sessions: [], attendance: [], restaurantId, from, to };
-  const missing = { missing: (kind) => kind === "rules" };
-  assert.deepEqual(reportIssues(missing, data), [{ kind: "rules", message: "Repas et indemnités", period: { from, to },
-    examples: [{ date: from, employeeId, shiftId: shift._id, startsAt: shift.start, endsAt: shift.end }] }]);
-  assert.deepEqual(reportIssues({ missing: () => false }, data), []);
 });

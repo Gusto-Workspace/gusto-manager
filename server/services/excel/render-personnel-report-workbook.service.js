@@ -6,7 +6,7 @@ const DATE_FORMAT = 3;
 const DECIMAL_FORMAT = 4;
 const TIME_FORMAT = 5;
 const MAX_DETAIL_ROWS = 40_000;
-const LIMIT = "Les cellules vides indiquent une donnée indisponible ou non applicable. Avec la source Pointages validés, seuls les services validés figurent dans les heures travaillées retenues. Le total hebdomadaire est laissé vide si la semaine reste à valider.";
+const LIMIT = "Les cellules vides indiquent une donnée indisponible ou non applicable. Les heures retenues par semaine couvrent les dates du rapport. Les majorations hebdomadaires utilisent la semaine entière et sont reportées à la date où elles sont acquises.";
 
 function numberCell(value, style) {
   return Number.isFinite(value) ? { type: "Number", value, style } : null;
@@ -80,7 +80,9 @@ function premiumLabel(report, { key, label }) {
 }
 
 function mealCostLabel(report) {
-  return report.mealAmounts?.length === 1 ? `Montant Repas Pris (${report.mealAmounts[0].toFixed(2).replace(/0$/, "")}€/repas)` : "Montant Repas Pris (€)";
+  if (report.mealAmounts?.length !== 1) return "Montant Repas Pris (€)";
+  const [amount] = report.mealAmounts;
+  return `Montant Repas Pris (${amount.toFixed(Number.isInteger(amount) ? 1 : 2)}€/repas)`;
 }
 
 function premiumGroup(report) {
@@ -100,8 +102,6 @@ function buildSummary(report) {
     return [...columns].sort((a, b) => first.findIndex((key) => a.key.startsWith(key)) -
       first.findIndex((key) => b.key.startsWith(key)));
   }
-  const closedWeeks = report.weeks.filter(({ to }) => to <= report.to);
-  const exportWeeks = closedWeeks.length ? closedWeeks : report.weeks;
   const sections = [
     { label: "Salariés", columns: [descriptor("lastname", "Nom"), descriptor("firstname", "Prénom"),
       descriptor("weeklyHours", "Volume Horaire Hebdomadaire (h)*", "hours")] },
@@ -110,17 +110,22 @@ function buildSummary(report) {
     groups.get("salary"),
     { ...groups.get("time"), label: "Heures travaillées et dépassements", columns: [descriptor("referenceDays", "Jours Travaillés (j)", "number"),
       descriptor("referenceWorked", "Heures travaillées retenues (h)", "minutes"), descriptor("referencePause", "Total pause (h)", "minutes"),
+      ...["planned", "gross", "clockBreak", "worked", "paidBreak", "paid"].map((key) => byKey.get(key)),
       ...(byKey.has("counterStart") ? [byKey.get("counterStart")] : []),
-      ...exportWeeks.map(({ key, label }) => ({ ...byKey.get(key), label: byKey.has("counterStart")
+      ...report.weeks.map(({ key, label }) => ({ ...byKey.get(key), label: byKey.has("counterStart")
         ? `${label} (Variation compteur)` : `${label} (Heures supp./compl.)` })),
       ...["counterEnd", "counterChanges", "recoveryBalance"].map((key) => byKey.get(key)).filter(Boolean),
       { ...byKey.get("normalHours"), label: "Heures normales (h)" }, descriptor("exceptional", "Heures Supp/Comp Exceptionnelles (h)", "minutes")] },
+    { label: "Heures retenues par semaine (h)", columns: report.weeks.map((week) => ({
+      ...descriptor(week.key, `${week.label} (${formatPeriodDates(week.periodFrom, week.periodTo)})`, "minutes"),
+      weekWork: true,
+    })) },
     { label: "Détail Heures Sup/Comp Majorées Période", columns: order(premiumColumns.filter((col) => !specialPremiumKey(col)), ["extra", "complement", "structural"]) },
     ...(premiumColumns.some(specialPremiumKey) ? [{ label: "Heures Majorées", columns: order(premiumColumns.filter(specialPremiumKey), ["holidays", "night", "sunday"]) }] : []),
     { ...groups.get("compensation"), columns: [byKey.get("bonus"), descriptor("bonusLabel", "Description des Primes"),
       byKey.get("advance"), descriptor("advanceLabel", "Description des Avances"), descriptor("mealCost", mealCostLabel(report), "number"),
       byKey.get("benefits"), byKey.get("mealsDue"), byKey.get("compensation"), { ...byKey.get("transport"), label: "Coût Transport Employeur (€)" },
-      ...["mealTickets", "basket"].map((key) => byKey.get(key)).filter(Boolean)] },
+      ...["mealsProposed", "mealTickets", "basket"].map((key) => byKey.get(key)).filter(Boolean)] },
     { ...groups.get("absence"), columns: [...groups.get("absence").columns, ...report.absenceDetailColumns
       .filter(({ key }) => !groups.get("absence").columns.some((col) => col.key === key))] },
     ...(groups.has("annual") ? [groups.get("annual")] : []),
@@ -139,7 +144,11 @@ function buildSummary(report) {
   const rows = [title("Rapport RH", report.restaurant, "Du", dateCell(report.from), "Au", dateCell(report.to)),
     header(groupNames), header(columns.map(({ label }) => label))];
   for (const row of report.rows) {
-    rows.push(line(columns.map(({ key, type }) => cell(row.values[key] ?? row.employee[key], type))));
+    rows.push(line(columns.map(({ key, type, weekWork }) => {
+      if (!weekWork) return cell(row.values[key] ?? row.employee[key], type);
+      const hours = row.weeklyHours?.[key];
+      return cell(hours?.workInPeriodIncomplete ? null : hours?.workedInPeriod, type);
+    })));
   }
   rows.push(line([]), line([LIMIT]));
   return { name: periodName(report), rows, merges, freeze: 3, widths: columns.map(({ label }) => Math.min(36, Math.max(15, label.length + 2))) };
@@ -147,6 +156,11 @@ function buildSummary(report) {
 
 const FICHE_DATE = new Intl.DateTimeFormat("fr-FR", { weekday: "long", day: "numeric", month: "long", timeZone: ZONE });
 const PERIOD_DATE = new Intl.DateTimeFormat("fr-FR", { dateStyle: "short", timeZone: "UTC" });
+
+function formatPeriodDates(from, to) {
+  const start = PERIOD_DATE.format(new Date(from));
+  return from === to ? start : `${start}–${PERIOD_DATE.format(new Date(to))}`;
+}
 
 function absenceSummary(entries) {
   const groups = [];
@@ -170,14 +184,15 @@ function absenceSummary(entries) {
   return groups;
 }
 
-function appendEmployeeSheet(sheet, report, item, items, premiums, specialHeaders) {
+function appendEmployeeSheet(sheet, report, item, items, premiums, specialHeaders, proposals) {
   const { employee, values, weeklyHours } = item;
   const detailColumns = ["Date", "Poste", "Matricule de paie", "Type de contrat", "Volume horaire (h)", "Établissement",
     "Début", "Fin", "Pause (h)", "Retard (h)", "Note", "Heures Travaillées de la période (h)", "Jours Travaillés (j)",
     "Absences indemnisées par l’employeur (h)", "Absences indemnisées par un tiers (h)", "Absences non indemnisées (h)",
     "Avenants (Type)", "Avenants (Heures en +)"];
   const compensation = ["Primes (€)", "Description des Primes", "Avances (€)", "Description des Avances",
-    mealCostLabel(report), "Repas Dûs", "Avantages Nature", "Indemnités Compensatrices", "Coût Transport Employeur (€)"];
+    mealCostLabel(report), "Repas Dûs", "Avantages Nature", "Indemnités Compensatrices", "Coût Transport Employeur (€)",
+    ...(proposals ? ["Repas proposés"] : [])];
   const imported = report.groups.find(({ id }) => id === "skello");
   const segments = [["Détail Planning", detailColumns.slice(0, 11)], ["Heures Planning Période", detailColumns.slice(11)],
     ["Total Heures Sup/Comp Majorées Période", premiums.map(({ label }) => label)],
@@ -195,27 +210,35 @@ function appendEmployeeSheet(sheet, report, item, items, premiums, specialHeader
   const columns = segments.flatMap(([, part]) => part);
   sheet.widths = columns.map((label) => Math.max(15, Math.min(38, label.length + 2)));
   sheet.rows.push(header(group), header(columns));
-  const period = [report.from, report.to].map((date) => PERIOD_DATE.format(new Date(date))).join("–");
+  const period = formatPeriodDates(report.from, report.to);
   sheet.rows.push(title(`Total Période (${period})`, null, null, null, null, null, null, null, cell(values.referencePause, "minutes"),
     cell(values.late, "minutes"), null, cell(values.referenceWorked, "minutes"), numberCell(values.referenceDays),
     null, null, null, null, null, ...premiums.map(({ key }) => cell(values[key], "minutes")),
     ...["holidays", "night", "sunday"].map((key) => cell(values[key], "minutes")),
     numberCell(values.bonus), values.bonusLabel, numberCell(values.advance), values.advanceLabel, numberCell(values.mealCost),
     numberCell(values.mealsDue), numberCell(values.benefits), numberCell(values.compensation), numberCell(values.transport),
+    ...(proposals ? [numberCell(values.mealsProposed)] : []),
     ...(imported?.columns.map(({ key, type }) => cell(values[key], type)) || [])));
   for (const week of report.weeks) {
     const hours = weeklyHours[week.key];
     const weekItems = items.filter(({ date }) => date >= week.from && date <= week.to);
-    if (!weekItems.length && !hours) continue;
-    const weekRow = [`Semaine ${week.label.slice(1)} · Heures retenues, absences comprises`, values.post, values.payrollCode,
+    if (!weekItems.length && !hours?.workedInPeriod && !hours?.workInPeriodIncomplete && !hours?.exceptional) continue;
+    const dates = formatPeriodDates(week.periodFrom, week.periodTo);
+    const weekRow = [`Semaine ${week.label.slice(1)} · Heures retenues (${dates})`, values.post, values.payrollCode,
       values.contractType, numberCell(values.weeklyHours)];
-    weekRow[11] = cell(hours?.retainedWeek, "minutes");
+    weekRow[11] = cell(hours?.workInPeriodIncomplete ? null : hours?.workedInPeriod, "minutes");
+    if (hours?.periodBands) {
+      premiums.forEach(({ key }, index) => {
+        weekRow[detailColumns.length + index] = cell(hours.periodBands[key] ?? 0, "minutes");
+      });
+    }
     sheet.rows.push(title(...weekRow));
     for (const { date, cells } of weekItems) {
       sheet.rows.push(line([
         FICHE_DATE.format(new Date(`${date}T12:00:00Z`)), cells[10], cells[2], cells[3], cells[4], cells[11],
         ...cells.slice(12, 24), ...premiums.map(() => null), cells[24], cells[25], cells[26],
         null, null, null, null, cells[27], cells[29], cells[28],
+        ...(proposals ? [null, null, cells[30]] : []),
       ]));
     }
   }
@@ -232,7 +255,10 @@ function buildDetails(report) {
     "Avenant (Type)", "Avenant (h en+/-)", ...specialHeaders, mealCostLabel(report), "Avantages Nature", "Repas Dûs"];
   const hasSkello = report.rows.some((row) => row.days?.some((day) => day.sourceServices?.length) ||
     row.absences?.some((absence) => absence.note === "Absence historique (Skello)"));
-  if (hasSkello) detailHeaders.push("Source", "Heures travaillées Skello (h)", "Heures rémunérées Skello (h)", "Pause rémunérée Skello (h)");
+  const proposals = report.groups.some(({ columns }) => columns.some(({ key }) => key === "mealsProposed"));
+  if (proposals) detailHeaders.push("Repas proposés");
+  detailHeaders.push("Source du service");
+  if (hasSkello) detailHeaders.push("Heures travaillées Skello (h)", "Heures rémunérées Skello (h)", "Pause rémunérée Skello (h)");
   const rows = [header(detailHeaders)];
   const employeeSheet = { name: "Fiche employés", rows: [title("Fiche employés", report.restaurant)], widths: [25], merges: [], freeze: 1 };
   const hasHistoricalLate = report.rows.some((item) => item.tardiness?.some(({ source }) => source === "skello"));
@@ -248,18 +274,20 @@ function buildDetails(report) {
     const items = [];
     const lateByShift = new Map((item.tardiness || []).map((record) => [record.shiftId, record]));
     const displayedLate = new Set();
-    const collect = ({ date, type, subject, start, end, pause, note, worked, workedDay, late, payer, absenceMinutes, amendment, change, premium, meal, volume, source }) => {
+    const collect = ({ date, type, subject, start, end, pause, note, worked, workedDay, late, payer, absenceMinutes, amendment, change, premium, meal, volume, source, origin }) => {
       items.push({ date, start, cells: [employee.firstname, employee.lastname, values.payrollCode,
         values.contractType, numberCell(volume ?? values.weeklyHours ?? values.monthlyHours),
         volume || values.weeklyHours ? "h / semaine" : values.monthlyHours ? "h / mois" : null,
         item.establishment || report.restaurant, week(date), dateCell(date), type, subject, report.restaurant,
         timeCell(start), timeCell(end), hours(pause), hours(late), note, hours(worked), numberCell(workedDay),
         ...["employer", "thirdParty", "unpaid"].map((value) => payer === value ? hours(absenceMinutes) : null),
-        amendment, numberCell(change), hours(premium?.holidays), hours(dateInRange(date, report) ? premium?.night : null), hours(premium?.sunday),
+        amendment, numberCell(change), hours(premium?.holidays), hours(premium?.night), hours(premium?.sunday),
         numberCell(meal?.cost), numberCell(meal?.taken), numberCell(meal?.basis === "monthly" ? meal?.protectedMeals : meal?.due),
-        ...(hasSkello ? [source ? "Historique Skello" : null, hours(source?.worked), hours(source?.paid), hours(source?.paidBreak)] : [])] });
+        ...(proposals ? [numberCell(meal?.proposed)] : []),
+        origin || (source ? "Historique Skello" : null), ...(hasSkello ? [hours(source?.worked), hours(source?.paid), hours(source?.paidBreak)] : [])] });
     };
-    const mealsByDate = new Map((item.detailMeals || item.mealDays || []).filter((meal) => meal.due || meal.taken != null).map((meal) => [meal.date, meal]));
+    const mealsByDate = new Map((item.mealDays || []).filter((meal) => meal.due || meal.taken != null || meal.proposed != null)
+      .map((meal) => [meal.date, meal]));
     for (const day of item.days || []) {
       const worked = [...(day.effective ?? day.shifts.filter((shift) => !shift.absenceValidated).map((shift) => ({ id: shift.id,
         timings: { startAt: shift.start, endAt: shift.end, breakMinutes: shift.breakMinutes, workedMinutes: shift.plannedMinutes } })))];
@@ -271,6 +299,8 @@ function buildDetails(report) {
         const session = day.sessions.find((entry) => entry.id === id);
         const shift = day.shifts.find((entry) => entry.id === (session?.shiftId || id));
         const source = day.sourceServices?.find((item) => item.id === id);
+        const origin = source ? "Historique Skello" : day.payroll.some((entry) => entry.id === id && entry.validated)
+          ? "Pointage validé" : "Planning";
         const record = lateByShift.get(shift?.id || id);
         const lateness = record?.date === day.date && !displayedLate.has(record.shiftId) ? record : null;
         if (lateness) displayedLate.add(lateness.shiftId);
@@ -280,11 +310,11 @@ function buildDetails(report) {
           start: timings.startAt, end: timings.endAt, pause: timings.breakMinutes, late: lateness?.minutes,
           note: details, worked: timings.workedMinutes, workedDay: 1 / worked.length,
           premium: day.premium?.shiftPremiums?.[id],
-          meal: index === worked.length - 1 ? mealsByDate.get(day.date) : null, volume: day.volume, source });
+          meal: index === worked.length - 1 ? mealsByDate.get(day.date) : null, volume: day.volume, source, origin });
       });
       if (worked.length) mealsByDate.delete(day.date);
     }
-    for (const absence of item.scheduleAbsences || item.absences || []) {
+    for (const absence of item.absences || []) {
       const meal = mealsByDate.get(absence.startDate);
       collect({ date: absence.startDate, type: "Absence", subject: absence.label, start: absence.start,
         end: absence.end, note: absence.note, payer: absence.payer, absenceMinutes: absence.payrollMinutes, meal,
@@ -306,15 +336,22 @@ function buildDetails(report) {
     for (const version of item.amendments || []) collect({ date: version.date, type: "Avenant",
       amendment: version.label || "Modification du volume horaire", change: version.delta, volume: version.weeklyHours });
     items.sort((first, second) => first.date.localeCompare(second.date) || +new Date(first.start) - +new Date(second.start));
-    if (rows.length + items.length > MAX_DETAIL_ROWS) {
+    if (rows.length + items.length + (item.notes?.length || 0) > MAX_DETAIL_ROWS) {
       const error = new Error("Report details exceed the export limit");
       error.reportLimit = true;
       throw error;
     }
     appendEmployeeSheet(employeeSheet, report, item, items,
       premiums.filter(({ key }) => /^(extra|complement)\d+$/.test(key)).sort((a, b) => Number(a.key.startsWith("complement")) - Number(b.key.startsWith("complement"))),
-      specialHeaders);
+      specialHeaders, proposals);
     rows.push(...items.map(({ cells }) => line(cells)));
+    for (const { date, message } of item.notes || []) {
+      const row = [employee.firstname, employee.lastname, values.payrollCode];
+      row[8] = date ? dateCell(date) : null;
+      row[9] = "À vérifier";
+      row[16] = message;
+      rows.push(line(row));
+    }
   }
   const widths = detailHeaders.map((label) => Math.min(38, Math.max(15, label.length + 2)));
   if (hasHistoricalLate) {
@@ -332,7 +369,7 @@ function buildDetails(report) {
 function buildLeaveBalance(report) {
   const columns = ["Nom", "Prénom", "Matricule de paie", "N-1 : Congés payés acquis", "N-1 : Congés payés posés",
     "N-1 : Solde de congés payés", "N : Congés payés acquis", "N : Congés payés posés", "N : Solde des congés payés", "Congés disponibles", "Congés futurs planifiés", "Source du solde"];
-  const statuses = { automatic: "Calcul automatique", needsOpening: "Solde d’ouverture requis", missingContract: "Date de prise de poste manquante", unknownDuration: "Durée d’absence à compléter", skello: "Historique Skello" };
+  const statuses = { automatic: "Calcul automatique", needsOpening: "Solde d’ouverture requis", missingContract: "Date de début du contrat à renseigner", unknownDuration: "Durée d’absence à compléter", skello: "Historique Skello" };
   return {
     name: "Solde Congés",
     widths: columns.map((label) => Math.max(17, label.length + 2)),

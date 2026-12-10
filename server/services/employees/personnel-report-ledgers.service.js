@@ -8,7 +8,7 @@ const civil = (value) => DateTime.fromISO(value, { zone: ZONE });
 const amount = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
 const minutes = (hours) => Math.round(hours * 60);
 const defaultAbsenceTypes = [...ABSENCE_TYPES, "unspecified", "reported"];
-const payers = ["employer", "thirdParty", "unpaid"];
+const payers = ["employer", "thirdParty", "unpaid", "neutral"];
 
 function validateLedgerInput(kind, values, date) {
   if (kind === "absenceRules") {
@@ -17,8 +17,12 @@ function validateLedgerInput(kind, values, date) {
     const entries = Object.entries(categories);
     if (entries.some(([type, rule]) => !defaultAbsenceTypes.includes(type) || !rule ||
       !(rule.payer === null || payers.includes(rule.payer)) ||
+      ["enabled", "requestable"].some((key) => rule[key] !== undefined &&
+        (typeof rule[key] !== "boolean" || !ABSENCE_TYPES.includes(type))) ||
       (rule.meal !== null && (!Number.isInteger(rule.meal) || !amount(rule.meal, 0, 10))))) return null;
-    return { categories: Object.fromEntries(entries.map(([type, { payer, meal }]) => [type, { payer, meal }])) };
+    return { categories: Object.fromEntries(entries.map(([type, { payer, meal, enabled, requestable }]) => [type, {
+      payer, meal, ...(enabled === false && { enabled }), ...(requestable === false && { requestable }),
+    }])) };
   }
   if (kind === "amendment") {
     if (values.weeklyHours === null) return { weeklyHours: null };
@@ -103,7 +107,7 @@ function ledgerEnd(filters, inputs) {
     }, filters.to);
 }
 
-function applyHourLedger({ rules, versions = rules ? [{ date: "-", values: rules }] : [], entries, weekData, first, last }) {
+function applyHourLedger({ versions, entries, weekData, first, to, asOf }) {
   const values = {};
   if (!versions.some(({ values }) => values.start)) return values;
   let balance = 0;
@@ -113,7 +117,9 @@ function applyHourLedger({ rules, versions = rules ? [{ date: "-", values: rules
   const weekBalances = {};
   const byWeek = new Map();
   const byDate = new Map();
+  const through = to < asOf ? to : asOf;
   for (const item of [...entries].sort((a, b) => a.date.localeCompare(b.date))) {
+    if (item.date > through) break;
     const moves = item.values.entries || [item.values];
     byDate.set(item.date, moves);
     const monday = civil(item.date).startOf("week").toISODate();
@@ -121,14 +127,13 @@ function applyHourLedger({ rules, versions = rules ? [{ date: "-", values: rules
     byWeek.get(monday).push(...moves);
   }
   let activeStart = null;
+  let enabled = false;
   for (const week of weekData) {
-    if (week.from > last.from) break;
+    if (week.from > through) break;
     const version = ruleAt(versions, week.from);
     const config = version?.values;
-    if (!config?.start || config.start > week.from) {
-      activeStart = null;
-      continue;
-    }
+    enabled = Boolean(config?.start && config.start <= week.from);
+    if (!enabled) continue;
     if (activeStart !== config.start) {
       activeStart = config.start;
       balance = 0;
@@ -143,11 +148,15 @@ function applyHourLedger({ rules, versions = rules ? [{ date: "-", values: rules
     }
     const visible = week.from >= first.from;
     if (visible && !Object.hasOwn(values, "counterStart")) values.counterStart = complete ? balance : null;
-    if (!Number.isFinite(week.delta)) complete = false;
-    else if (complete) balance += week.delta + (config.enhanced ? week.premiumBonus || 0 : 0);
-    if (visible) weekBalances[week.key] = Number.isFinite(week.delta) ?
-      week.delta + (config.enhanced ? week.premiumBonus || 0 : 0) : null;
-    recovery -= week.recoveryUsed || 0;
+    // A weekly target is only comparable after the complete week is inside the report and has elapsed.
+    const closed = week.to <= through && week.to < asOf;
+    if (closed) {
+      if (!Number.isFinite(week.delta)) complete = false;
+      else if (complete) balance += week.delta + (config.enhanced ? week.premiumBonus || 0 : 0);
+      if (visible) weekBalances[week.key] = Number.isFinite(week.delta) ?
+        week.delta + (config.enhanced ? week.premiumBonus || 0 : 0) : null;
+      recovery -= week.recoveryUsed || 0;
+    }
     for (const entry of byWeek.get(week.from) || []) {
       const value = minutes(entry.hours);
       if (entry.operation === "reset") {
@@ -165,7 +174,7 @@ function applyHourLedger({ rules, versions = rules ? [{ date: "-", values: rules
     }
   }
   if (Object.hasOwn(values, "counterStart")) Object.assign(values, {
-    counterEnd: complete && activeStart ? balance : null, counterChanges: changed, recoveryBalance: recovery, weekBalances,
+    counterEnd: complete && enabled ? balance : null, counterChanges: changed, recoveryBalance: recovery, weekBalances,
   });
   return values;
 }

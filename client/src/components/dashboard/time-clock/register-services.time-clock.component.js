@@ -58,8 +58,13 @@ function ServiceRow({ person, day, former, employeeView, service, busy, onDay, o
     row.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     row.current?.focus({ preventScroll: true });
   }, [selected]);
-  const mealCount = session?.mealCount ?? (shift?.mealCount ?? (shift?.reportedAbsent ? 0 : undefined));
-  const canEditMeals = session ? session.mealEditable !== false : Boolean(shift && !shift.absence);
+  const mealReviewEnabled = Boolean(session?.mealReviewEnabled && session.mealEditable);
+  const confirmedMeal = session?.mealsTaken ?? session?.mealWindows?.reduce((sum, item) => sum + item.quantity, 0);
+  const proposal = session?.mealProposal?.reduce((sum, item) => sum + item.quantity, 0);
+  const mealCount = mealReviewEnabled ? confirmedMeal ?? proposal
+    : session?.mealCount ?? (shift?.mealCount ?? (shift?.reportedAbsent ? 0 : undefined));
+  const canEditMeals = session ? session.mealEditable !== false && (!mealReviewEnabled || session.status === "closed" && !paid?.absent)
+    : Boolean(shift && !shift.absence);
   const initial = {
     start: paid ? localParts(paid.clockInAt)[1] : "",
     end: paid ? localParts(paid.clockOutAt)[1] : "",
@@ -72,7 +77,8 @@ function ServiceRow({ person, day, former, employeeView, service, busy, onDay, o
   const absenceChanged = draft.absent !== initial.absent;
   const mealsChanged = draft.meals !== initial.meals;
   const dirty = hoursChanged || absenceChanged || mealsChanged;
-  const validMeals = /^\d+$/.test(draft.meals) && Number.isSafeInteger(Number(draft.meals));
+  const validMeals = /^\d+$/.test(draft.meals) && Number.isSafeInteger(Number(draft.meals)) &&
+    (!mealReviewEnabled || Number(draft.meals) <= 100);
   const valid = (!mealsChanged || validMeals) &&
     (!paid || (validHour.test(draft.start) && validHour.test(draft.end) && /^\d+$/.test(draft.pause)));
   const plannedOnly = !session && !paid && shift && !shift.absence;
@@ -90,6 +96,7 @@ function ServiceRow({ person, day, former, employeeView, service, busy, onDay, o
   const hasService = Boolean(session || paid || plannedOnly);
   const canReview = Boolean(session?.status === "closed" || paid || shift?.reportedAbsent);
   const reviewed = Boolean(session?.review || paid?.validated || shift?.absenceValidated);
+  const mealsWithReview = mealReviewEnabled && canReview && mealsChanged && !hoursChanged && !absenceChanged;
   const recorded = session && hours(session.timings?.startAt || session.clockInAt, session.clockOutAt ? session.timings?.endAt || session.clockOutAt : null);
   const identifier = employeeView ? dateLabel(day.date) : name(person);
 
@@ -160,6 +167,8 @@ function ServiceRow({ person, day, former, employeeView, service, busy, onDay, o
         aria-invalid={mealsChanged && !validMeals} value={draft.meals}
         onChange={(event) => update("meals", event.target.value)} className={`${input} min-w-[2.75rem]`} size={Math.max(1, draft.meals.length)} />
         : mealCount ?? emptyValue}
+      {mealReviewEnabled && <p className="mt-0.5 text-xs text-darkBlue/65">{mealsChanged ? "Quantité à enregistrer"
+        : confirmedMeal != null ? "Confirmés" : proposal != null ? "Proposés" : "À renseigner"}</p>}
     </td>
     <td className={`${cell} whitespace-nowrap`}>{paid ? <>
       <span className="font-semibold tabular-nums">{paid.payrollOverlap ? emptyValue : formatMinutes(paid.timings.workedMinutes)}</span>
@@ -178,17 +187,21 @@ function ServiceRow({ person, day, former, employeeView, service, busy, onDay, o
     </button> : emptyValue}</td>
     <td className={cell}>
       <div className="flex min-w-[4.5rem] items-center justify-center gap-1 whitespace-nowrap">
-        {dirty ? <>
+        {dirty && !mealsWithReview ? <>
           <button type="button" className={rowButton} disabled={!valid || busy} onClick={save}>Enregistrer</button>
           <button type="button" className={rowButton} disabled={busy} onClick={() => setDraft(initial)}>Annuler</button>
-        </> : canReview ? <button type="button" disabled={busy}
+        </> : canReview ? <>
+          <button type="button" disabled={busy || (mealsWithReview && !validMeals)}
           className={`grid size-9 place-items-center rounded-lg border focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue disabled:opacity-50 ${reviewed
             ? "border-blue/25 bg-blue/10 text-blue hover:bg-blue/20" : "border-darkBlue/10 bg-white text-gray-500 hover:bg-lightGrey"}`}
           aria-label={`Validation · ${identifier}`} aria-pressed={reviewed}
-          title={reviewed ? "Retirer la validation" : "Valider"}
-          onClick={() => onReview(person, day.date, { session: session || paid, shift, validated: !reviewed })}>
+          title={mealsWithReview ? reviewed ? "Corriger les repas" : "Valider les heures et les repas" : reviewed ? "Retirer la validation" : "Valider"}
+          onClick={() => onReview(person, day.date, { session: session || paid, shift,
+            validated: mealsWithReview || !reviewed, ...(mealsWithReview && { mealsTaken: Number(draft.meals) }) })}>
           <Check size={19} strokeWidth={2.75} aria-hidden="true" />
-        </button> : emptyValue}
+          </button>
+          {mealsWithReview && <button type="button" className={rowButton} disabled={busy} onClick={() => setDraft(initial)}>Annuler</button>}
+        </> : emptyValue}
       </div>
     </td>
   </tr>;

@@ -27,6 +27,7 @@ const {
   shiftMealCount,
 } = require("../services/employees/time-clock-register.service");
 const {
+  defaultClockRules,
   needsClockRuleReview,
   suggestedPayroll,
   payrollSchedule,
@@ -47,9 +48,11 @@ const {
   buildWorkbookBuffer,
 } = require("../services/excel/render-time-clock-export-workbook.service");
 const { buildPersonnelReport, validateReportFilters, listWeeks } = require("../services/employees/personnel-report.service");
-const { validInputDate, validateValues, restaurantInputKinds, indexReportInputs, usesOptionalMealAmount, withStoredMealAmount } = require("../services/employees/personnel-report-pay.service");
+const { validInputDate, validateValues, restaurantInputKinds, indexReportInputs } = require("../services/employees/personnel-report-pay.service");
 const { versionedCollectiveKinds, ruleAt } = require("../services/employees/personnel-report-rule-dates.service");
-const { payrollReadiness, reportIssues, clockIssues, missingClockRule, messageFor } = require("../services/employees/hr-payroll-readiness.service");
+const { HrConfigurationError } = require("../services/employees/hr-configuration-format.service");
+const { readMealRules, clockMealProposal, mealRuleAt, mealEligible, validTaken } = require("../services/employees/taken-meals.service");
+const { previewLeaveBackfill, applyLeaveBackfill } = require("../services/employees/hr-leave-backfill.service");
 const { ledgerStart, effectiveContract, planningContractTarget, annualPeriod } = require("../services/employees/personnel-report-ledgers.service");
 const { buildPersonnelReportWorkbook } = require("../services/excel/render-personnel-report-workbook.service");
 
@@ -295,11 +298,18 @@ function toFilenamePart(value) {
     .slice(0, 60);
 }
 
-async function loadRegisterSessions(selection, from, to, fields = "") {
-  const [sessions, attendance] = await Promise.all([
+async function reportReads(queries, session) {
+  if (!session) return Promise.all(queries);
+  const rows = [];
+  for (const query of queries) rows.push(await query.session(session).exec());
+  return rows;
+}
+
+async function loadRegisterSessions(selection, from, to, fields = "", databaseSession) {
+  const [sessions, attendance] = await reportReads([
     TimeClockSessionModel.find({ ...selection, ...buildPayrollOverlapQuery(from, to) }).select(fields).lean(),
     TimeClockAbsence.find({ ...selection, shiftDate: { $gte: from, $lte: to } }).lean(),
-  ]);
+  ], databaseSession);
   // Services crossing midnight still need the other shifts and sessions of their start date for matching.
   const earlierOrLaterDays = new Map();
   for (const session of sessions) {
@@ -319,10 +329,10 @@ async function loadRegisterSessions(selection, from, to, fields = "") {
     extraSessionFilters.push({ employee, clockInAt: { $gte: start, $lt: endExclusive } });
     extraAttendanceFilters.push({ employee, shiftDate: date });
   }
-  const [extraSessions, extraAttendance] = await Promise.all([
+  const [extraSessions, extraAttendance] = await reportReads([
     TimeClockSessionModel.find({ ...selection, $or: extraSessionFilters }).select(fields).lean(),
     TimeClockAbsence.find({ ...selection, $or: extraAttendanceFilters }).lean(),
-  ]);
+  ], databaseSession);
   const sessionMap = new Map([...sessions, ...extraSessions].map((session) => [String(session._id), session]));
   return [[...sessionMap.values()], [...attendance, ...extraAttendance]];
 }
@@ -347,22 +357,17 @@ async function requirePersonnelReportAccess(req, res, next) {
   }
 }
 
-async function sendPersonnelReport(req, res, excel) {
-  const { restaurantId } = req.params;
-  const filters = validateReportFilters(excel ? req.body || {} : req.query, isValidObjectId);
-  if (!filters) return res.status(400).json({ message: "Période ou filtres invalides. Choisissez une période de 92 jours maximum." });
-
-  const restaurant = req.personnelReportRestaurant;
+async function loadPersonnelReport(restaurant, restaurantId, filters, { detail, proposed = [], session, openingDate } = {}) {
   const { from, to } = filters;
   const weeks = listWeeks(from, to);
-  const [employees, planningDays, inputs] = await Promise.all([
+  const [employees, planningDays, inputs] = await reportReads([
     EmployeeModel.find(workforceHistoryRoster(restaurantId, restaurant, getRangeBounds(from, to).start))
       .select("firstname lastname post dateOnPost +historicalImport restaurantProfiles._id restaurantProfiles.restaurant restaurantProfiles.archivedAt restaurantProfiles.snapshot.firstname restaurantProfiles.snapshot.lastname restaurantProfiles.snapshot.post restaurantProfiles.snapshot.dateOnPost restaurantProfiles.employment restaurantProfiles.shifts restaurantProfiles.leaveRequests")
       .select("rhArchiveIdentities").lean(),
     PlanningDay.find({ restaurant: restaurantId, date: { $gte: from, $lte: to } }).select("date publishedEmployees").lean(),
     PersonnelReportInput.find({ restaurant: restaurantId, $or: [
       { kind: "contract" },
-      { kind: "rules", date: { $lte: to.slice(0, 7) } },
+      { kind: "rules", date: { $lte: to } },
       { kind: "overtime", date: { $lte: weeks.at(-1).from } },
       { kind: { $in: versionedCollectiveKinds }, date: { $lte: weeks.at(-1).to } },
       { kind: { $in: ["amendment", "hoursEntry", "annual"] }, date: { $lte: weeks.at(-1).to } },
@@ -370,28 +375,38 @@ async function sendPersonnelReport(req, res, excel) {
       { kind: "meals", date: { $gte: from, $lte: to } },
       { kind: "historicalLate", date: { $gte: from, $lte: to } },
       { kind: "leave", date: { $lte: to } },
-    ] }).select("kind profile date values source skelloEffectiveDates").lean(),
-  ]);
-  const firstDate = ledgerStart(filters, inputs);
+    ] }).select("kind profile date values source skelloEffectiveDates leaveBackfill").lean(),
+  ], session);
+  const applicable = proposed.filter(({ kind, date }) => date <= (kind === "rules" ? to :
+    kind === "overtime" ? weeks.at(-1).from : weeks.at(-1).to));
+  const reportInputs = applicable.length ? [...applicable, ...inputs.filter((item) =>
+    !applicable.some(({ kind, date, profile }) => item.kind === kind && item.date === date &&
+      String(item.profile || "") === String(profile || "")))] : inputs;
+  const firstDate = ledgerStart(filters, reportInputs);
   const firstLedgerWeek = listWeeks(firstDate, firstDate)[0];
   const selection = { restaurant: restaurantId, ...(filters.employeeId && { employee: filters.employeeId }) };
-  const [[sessions, attendance], history] = await Promise.all([
-    loadRegisterSessions(selection, firstLedgerWeek.from, weeks.at(-1).to, "-events.signature -breaks.startSignature -breaks.endSignature -mutationKeys"),
-    PersonnelReportInput.find({ ...selection, kind: "historicalWork", date: { $gte: firstLedgerWeek.from, $lte: weeks.at(-1).to } })
-      .select("kind profile date values").lean(),
-  ]);
+  const [sessions, attendance] = await loadRegisterSessions(selection, firstLedgerWeek.from, weeks.at(-1).to,
+    "-events.signature -breaks.startSignature -breaks.endSignature -mutationKeys", session);
+  const history = await PersonnelReportInput.find({ ...selection, kind: "historicalWork", date: { $gte: firstLedgerWeek.from, $lte: weeks.at(-1).to } })
+    .select("kind profile date values").session(session).lean();
   const report = buildPersonnelReport({ restaurant, restaurantId, employees, sessions, attendance, planningDays, filters,
-    inputs: [...inputs, ...history], detail: excel });
-  const payrollIssues = reportIssues(await payrollReadiness(restaurantId), { report, employees, sessions, attendance, restaurantId, from, to });
-  const hasOverlap = report.rows.some(({ values }) => values.payrollOverlap);
-  if (hasOverlap) payrollIssues.unshift({ kind: "payrollOverlap", message: payrollOverlapMessage, period: { from, to },
-    examples: report.rows.flatMap(({ overlaps }) => overlaps || [])
-      .sort((left, right) => Number(right.date >= from && right.date <= to) - Number(left.date >= from && left.date <= to) ||
-        left.date.localeCompare(right.date)).slice(0, 12) });
-  if (!excel) return res.json({ ...report, payrollIssues, today: toLocalDateKey(new Date()), canConfigure: req.user.role === "owner" });
-  if (payrollIssues.length) return res.status(409).json({ message: hasOverlap ? payrollOverlapMessage : messageFor(payrollIssues), payrollIssues });
+    inputs: [...reportInputs, ...history], detail });
+  const leaveContext = openingDate && {
+    profiles: new Map(employees.map((employee) => [String(employee._id), findRestaurantProfile(employee, restaurantId)?._id?.toString()])),
+    openings: new Map(inputs.filter(({ kind, date }) => kind === "leave" && date === openingDate)
+      .map((item) => [String(item.profile), item])),
+  };
+  return { report, leaveContext };
+}
 
+async function sendPersonnelReport(req, res, excel) {
+  const { restaurantId } = req.params;
+  const filters = validateReportFilters(excel ? req.body || {} : req.query, isValidObjectId);
+  if (!filters) return res.status(400).json({ message: "Période ou filtres invalides. Choisissez une période de 92 jours maximum." });
+  const { report } = await loadPersonnelReport(req.personnelReportRestaurant, restaurantId, filters, { detail: excel });
+  if (!excel) return res.json({ ...report, today: toLocalDateKey(new Date()) });
   const workbook = buildPersonnelReportWorkbook(report);
+  const { from, to } = filters;
   res.set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   res.set("Content-Disposition", `attachment; filename="rapport-rh-${toFilenamePart(report.restaurant)}-${from}-au-${to}.xlsx"`);
   return res.send(workbook);
@@ -411,6 +426,23 @@ function personnelReportHandler(excel) {
 const reportPath = "/restaurants/:restaurantId/employees/reports";
 router.get(reportPath, authenticateToken, requirePersonnelReportAccess, personnelReportHandler(false));
 router.post(`${reportPath}/export/excel`, authenticateToken, requirePersonnelReportAccess, personnelReportHandler(true));
+for (const [action, handler] of [["preview", previewLeaveBackfill], ["apply", applyLeaveBackfill]]) {
+  router.post(`${reportPath}/leave-backfill/${action}`, authenticateToken, requirePersonnelReportAccess, async (req, res, next) => {
+    if (req.user.role !== "owner") return res.status(403).json({ message: "La reprise des congés est réservée au propriétaire." });
+    const { restaurantId } = req.params;
+    const { month, openings, token, confirmed } = req.body || {};
+    try {
+      const result = await handler({ restaurantId, actor: String(req.user.id), month, openings, token, confirmed,
+        load: ({ from, to, openingDate }, proposed, session) => loadPersonnelReport(req.personnelReportRestaurant, restaurantId,
+          validateReportFilters({ from, to }, isValidObjectId), { proposed, session, openingDate }) });
+      return res.json(result);
+    } catch (error) {
+      if (error instanceof HrConfigurationError) return res.status(error.status).json({ message: error.message });
+      if (error.reportLimit) return res.status(422).json({ message: "Ce mois contient trop de données pour vérifier la reprise." });
+      return next(error);
+    }
+  });
+}
 router.get(`${reportPath}/planning-targets`, authenticateToken, requirePersonnelReportAccess, async (req, res, next) => {
   try {
     const { restaurantId } = req.params;
@@ -461,8 +493,7 @@ router.get(`${reportPath}/planning-targets`, authenticateToken, requirePersonnel
 async function reportInputHandler(req, res, next) {
   try {
     const { restaurantId, employeeId, kind = "rules", date } = req.params;
-    const restaurantInput = restaurantInputKinds.includes(kind);
-    if (!validInputDate(kind, date) || Boolean(employeeId) === restaurantInput) {
+    if (!employeeId || !validInputDate(kind, date) || restaurantInputKinds.includes(kind)) {
       return res.status(400).json({ message: "Donnée du rapport invalide." });
     }
     let profile;
@@ -485,8 +516,6 @@ async function reportInputHandler(req, res, next) {
           return res.status(400).json({ message: "La fin du contrat doit suivre sa date de début." });
         }
       }
-    } else if (req.user.role !== "owner") {
-      return res.status(403).json({ message: "Seul le propriétaire peut modifier les paramètres du rapport." });
     }
     const id = `${restaurantId}:${profile || "restaurant"}:${kind}:${date}`;
     if (req.method === "GET") {
@@ -503,23 +532,10 @@ async function reportInputHandler(req, res, next) {
       if (kind === "leave") return res.json({ values: item?.values || {}, revision: item?.revision || 0,
         leaveReferenceMonth: leaveRule?.values?.referenceMonth || null });
       if (item) return res.json({ values: item.values, revision: item.revision });
-      const previous = restaurantInput && await PersonnelReportInput.findOne({ restaurant: restaurantId, kind, date: { $lt: date } })
-        .sort({ date: -1 }).select("values").lean();
-      return res.json({ values: previous?.values || {}, revision: 0 });
+      return res.json({ values: {}, revision: 0 });
     }
-    let submitted = req.body?.values;
-    if (kind === "rules" && usesOptionalMealAmount(submitted) && !Object.hasOwn(submitted, "amount")) {
-      const current = await PersonnelReportInput.findOne({ restaurant: restaurantId, employee: null, profile: null,
-        kind, date: { $lte: date } }).sort({ date: -1 }).select("values").lean();
-      submitted = withStoredMealAmount(submitted, current?.values);
-    }
-    const values = validateValues(kind, submitted, date);
+    const values = validateValues(kind, req.body?.values, date);
     const revision = req.body?.revision;
-    if (versionedCollectiveKinds.includes(kind) && (date === "-"
-      ? await PersonnelReportInput.exists({ restaurant: restaurantId, kind, date: { $ne: "-" } })
-      : date <= toLocalDateKey(new Date()))) {
-      return res.status(409).json({ message: "Cette version est historique. Choisissez une nouvelle date d’effet." });
-    }
     if (!values || !Number.isSafeInteger(revision) || revision < 0 ||
         (kind === "meals" && date > toLocalDateKey(new Date()))) {
       return res.status(400).json({ message: "Vérifiez les valeurs et la date saisies." });
@@ -540,25 +556,25 @@ async function reportInputHandler(req, res, next) {
     }
     const saveInput = (session) => PersonnelReportInput.findOneAndUpdate({ _id: id, revision }, update,
       { upsert: revision === 0, new: true, setDefaultsOnInsert: false, session }).select("values revision").lean();
-    const saved = employeeId ? await EmployeeModel.db.transaction(async (session) => {
+    const saved = await EmployeeModel.db.transaction(async (session) => {
       const active = await EmployeeModel.updateOne({
         _id: employeeId, restaurants: restaurantId,
         restaurantProfiles: { $elemMatch: { _id: profile, restaurant: restaurantId, archivedAt: null } },
       }, { $inc: { __v: 1 } }, { session });
       if (!active.matchedCount) return null;
       return saveInput(session);
-    }) : await saveInput();
+    });
     if (!saved) return res.status(409).json({ message: "Ces données ont changé. Rechargez-les avant d’enregistrer." });
     return res.json({ values: saved.values, revision: saved.revision });
   } catch (error) {
+    if (error instanceof HrConfigurationError) return res.status(error.status).json({ message: error.message });
     if (error.code === 11000) return res.status(409).json({ message: "Ces données ont changé. Rechargez-les avant d’enregistrer." });
     return next(error);
   }
 }
 
-for (const path of [`${reportPath}/inputs/rules/:date`, `${reportPath}/inputs/:kind/:date`, `${reportPath}/inputs/:employeeId/:kind/:date`]) {
-  router.route(path).all(authenticateToken, requirePersonnelReportAccess).get(reportInputHandler).put(reportInputHandler);
-}
+router.route(`${reportPath}/inputs/:employeeId/:kind/:date`)
+  .all(authenticateToken, requirePersonnelReportAccess).get(reportInputHandler).put(reportInputHandler);
 
 async function buildEmployeeExportReports({
   restaurantId,
@@ -579,8 +595,6 @@ async function buildEmployeeExportReports({
   const selection = { restaurant: restaurantId, employee: { $in: employees.map((employee) => employee._id) } };
   const [sessions, attendance] = await loadRegisterSessions(selection, from, to);
   if (payrollConflicts(sessions, from, to).size) return { error: { status: 409, message: payrollOverlapMessage } };
-  const missing = clockIssues(await payrollReadiness(restaurantId), sessions, from, to);
-  if (missing.length) return { error: { status: 409, message: messageFor(missing) } };
   const marks = new Map(attendance.map((entry) => [shiftAttendanceKey(entry.employee, entry.shift, entry.shiftDate), entry]));
 
   const sessionsByEmployeeId = new Map();
@@ -1035,7 +1049,7 @@ router.post(
         const rule = await PersonnelReportInput.findOne({ restaurant: restaurantId, kind: "clockRules", date: { $lte: toLocalDateKey(now) } })
           .sort({ date: -1 }).select("values date revision").lean();
         session = new TimeClockSessionModel({
-          ...(rule?.values?.enabled && { clockRule: { ...rule.values, effectiveDate: rule.date, revision: rule.revision } }),
+          clockRule: rule?.values?.enabled ? { ...rule.values, effectiveDate: rule.date, revision: rule.revision } : defaultClockRules,
           restaurant: restaurantId,
           employee: employeeId,
           employeeSnapshot: getEmployeeSnapshot(employee, restaurantId),
@@ -1329,12 +1343,13 @@ router.get(
         }).select(fields).lean(),
         TimeClockAbsence.find({ ...selection, "changes.at": dateFilter }).lean(),
       ]) : loadRegisterSessions(selection, from, to, fields);
-      const [employees, [sessions, absences]] = await Promise.all([
+      const [employees, [sessions, absences], mealRules] = await Promise.all([
         EmployeeModel.find(workforceHistoryRoster(restaurantId, restaurant, view === "history" ? null : bounds.start))
           .select(view === "history" ? "firstname lastname post restaurantProfiles.restaurant restaurantProfiles.snapshot restaurantProfiles.archivedAt"
             : "firstname lastname post restaurantProfiles.restaurant restaurantProfiles.snapshot restaurantProfiles.archivedAt restaurantProfiles.shifts")
           .select(view === "history" ? "rhArchiveIdentities" : "").lean(),
         records,
+        view === "days" ? readMealRules(restaurantId, addDaysToDateKey(to, 1)) : [],
       ]);
 
       const selected = employeeId ? employees.filter((employee) => String(employee._id) === employeeId) : employees;
@@ -1358,7 +1373,7 @@ router.get(
       return res.json({
         roster,
         rows: buildRegisterRows({
-          employees: selected, sessions, absences, restaurantId, startDate: from, endDate: to, openingHours: restaurant.opening_hours,
+          employees: selected, sessions, absences, restaurantId, startDate: from, endDate: to, openingHours: restaurant.opening_hours, mealRules,
         }),
       });
     } catch (error) {
@@ -1384,12 +1399,16 @@ router.post(
       const selection = { restaurant: restaurantId, ...(employeeId && { employee: employeeId }) };
       const actor = { at: new Date(), actorId: String(req.user.id), actorRole: req.user.role };
       const validatedCount = await clockTransaction(async (transaction) => {
-        const readiness = await payrollReadiness(restaurantId, transaction);
         const sessions = await TimeClockSessionModel.find({
           ...selection, status: "closed", ...buildPayrollOverlapQuery(from, to),
         }).session(transaction);
         await lockClockEmployees(restaurantId, sessions.map(({ employee }) => employee), transaction);
         await assertPayrollIntervals(restaurantId, sessions, transaction);
+        const latestMealDate = sessions.reduce((date, item) => {
+          const current = item.businessDate || toLocalDateKey(item.clockInAt);
+          return current > date ? current : date;
+        }, to);
+        const mealRules = sessions.length ? await readMealRules(restaurantId, latestMealDate, transaction) : [];
         const absences = await TimeClockAbsence.find({
           ...selection, absent: true, validated: { $ne: true }, shiftDate: { $gte: from, $lte: to },
         }).session(transaction);
@@ -1416,17 +1435,13 @@ router.post(
             (session.clockInAt < bounds.endExclusive && session.clockOutAt > bounds.start) ||
             (paid && paid.clockInAt < bounds.endExclusive && paid.clockOutAt > bounds.start);
           if (!inRange) continue;
-          if (missingClockRule(readiness, session)) {
-            const error = new Error("Paramètre à confirmer · Pointeuse et pauses");
-            error.status = 409;
-            throw error;
-          }
           if (needsClockRuleReview(session)) {
             const err = new Error("Un service nécessite une correction des heures rémunérées avant validation.");
             err.status = 409;
             throw err;
           }
-          session.reviews.push({ ...actor, type: "validated" });
+          const proposal = session.mealCountOverride == null ? clockMealProposal(mealRules, session) : null;
+          session.reviews.push({ ...actor, type: "validated", ...(proposal && { mealWindows: proposal }) });
           await session.save({ session: transaction });
           count += 1;
         }
@@ -1482,22 +1497,42 @@ router.put(
       if (!isValidObjectId(sessionId) || typeof req.body?.validated !== "boolean") {
         return res.status(400).json({ message: "État de validation invalide." });
       }
-      const { validated, expectedUpdatedAt, expectedRevision } = req.body;
+      const { validated, expectedUpdatedAt, expectedRevision, mealsTaken } = req.body;
+      if (mealsTaken !== undefined && (!validated || !validTaken(mealsTaken))) {
+        return res.status(400).json({ message: "Vérifiez la quantité de repas pris." });
+      }
       const found = await clockTransaction(async (transaction) => {
         const session = await TimeClockSessionModel.findOne({ _id: sessionId, restaurant: restaurantId }).session(transaction);
         if (!session) return false;
         await lockClockEmployees(restaurantId, [session.employee], transaction);
         if (validated) await assertPayrollIntervals(restaurantId, [session], transaction);
-        if ((session.reviews.at(-1)?.type === "validated") === validated) return true;
+        const alreadyReviewed = session.reviews.at(-1)?.type === "validated";
+        if (alreadyReviewed === validated) {
+          if (mealsTaken === undefined || mealsTaken === session.mealCountOverride) return true;
+        }
         if (expectedUpdatedAt !== session.updatedAt?.toISOString() || session.status !== "closed" ||
             (expectedRevision !== undefined && expectedRevision !== (session.__v ?? 0))) {
           throw timeClockConflict("Ce pointage est incomplet ou a changé. Actualisez les données.");
         }
         if (validated && needsClockRuleReview(session)) throw timeClockConflict("Corrigez les heures rémunérées du service avant validation.");
-        if (validated && missingClockRule(await payrollReadiness(restaurantId, transaction), session)) {
-          throw timeClockConflict("Paramètre à confirmer · Pointeuse et pauses");
+        const actor = { at: new Date(), actorId: String(req.user.id), actorRole: req.user.role };
+        const date = session.businessDate || toLocalDateKey(session.clockInAt);
+        const mealRules = validated ? await readMealRules(restaurantId, date, transaction) : [];
+        if (mealsTaken !== undefined) {
+          const rule = mealRuleAt(mealRules, date);
+          if (rule?.mode !== "combined" || !rule.takenCriteria?.length || !mealEligible(rule, session.employee) ||
+              payrollSchedule(session)?.absent) {
+            throw timeClockConflict("Les repas de ce service ne peuvent pas être confirmés ici.");
+          }
+          session.payrollAdjustments ??= [];
+          session.payrollAdjustments.push({ editedAt: actor.at, editedById: actor.actorId, editedByRole: actor.actorRole,
+            previousMealCount: session.mealCountOverride, mealCount: mealsTaken, reason: "Repas corrigés à la validation du service" });
+          session.mealCountOverride = mealsTaken;
         }
-        session.reviews.push({ type: validated ? "validated" : "reopened", at: new Date(), actorId: req.user.id, actorRole: req.user.role });
+        const proposal = validated && session.mealCountOverride == null ? clockMealProposal(mealRules, session) : null;
+        if (alreadyReviewed !== validated) {
+          session.reviews.push({ ...actor, type: validated ? "validated" : "reopened", ...(proposal && { mealWindows: proposal }) });
+        }
         await session.save({ session: transaction });
         return true;
       });
