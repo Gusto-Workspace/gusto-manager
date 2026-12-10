@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
-import { ExternalLink } from "lucide-react";
+import { CircleCheck, Copy } from "lucide-react";
 import { listClockRecoveryItems } from "./time-clock.device";
 import { control, primary, secondary } from "./register-controls.time-clock.component";
 import {
@@ -8,13 +8,12 @@ import {
 } from "./time-clock.offline";
 import { emitTimeClockRefresh, getAuthConfig, getDashboardToken } from "./time-clock.utils";
 
-const tabletPath = "/dashboard/webapp/time-clock";
 const dateTime = new Intl.DateTimeFormat("fr-FR", { dateStyle: "short", timeStyle: "short", timeZone: "Europe/Paris" });
 
 export default function ClockManagement({ restaurantId, root, onBusyChange }) {
   const [info, setInfo] = useState(null);
   const [deviceName, setDeviceName] = useState("");
-  const [pairingLink, setPairingLink] = useState("");
+  const [pairingCode, setPairingCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -81,12 +80,10 @@ export default function ClockManagement({ restaurantId, root, onBusyChange }) {
     if (!deviceName.trim()) return;
     run(async () => {
       const { data } = await axios.post(`${root}/devices`, { name: deviceName.trim() }, getAuthConfig());
-      const url = new URL(tabletPath, window.location.origin);
-      url.hash = new URLSearchParams({ association: data.code }).toString();
-      setPairingLink(url.href);
+      setPairingCode(data.code);
       setDeviceName("");
       await load();
-    }, "Lien d’association valable 10 minutes.");
+    }, "Code d’association valable 10 minutes.");
   }
 
   function exportRecovery() {
@@ -118,19 +115,23 @@ export default function ClockManagement({ restaurantId, root, onBusyChange }) {
 
   return <div className="grid gap-6">
     {error && <p role="alert" className="rounded-xl bg-red/5 p-3 text-sm text-red">{error}</p>}
-    {notice && <p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900">{notice}</p>}
+    {notice && <p role="status" className="flex items-start gap-3 rounded-xl border border-[#b8dfce] bg-[#edf8f2] px-4 py-3 text-sm font-medium text-[#205e44]">
+      <CircleCheck size={19} className="shrink-0" aria-hidden="true" /><span>{notice}</span>
+    </p>}
     <section className="grid gap-3">
       <form className="flex flex-wrap items-end gap-2" onSubmit={createDevice}>
         <label className="grid min-w-0 flex-1 gap-1 text-sm font-semibold">Nom de la tablette
           <input className={control} value={deviceName} maxLength={60} required placeholder="Ex. Tablette de la salle"
             onChange={(event) => setDeviceName(event.target.value)} />
         </label>
-        <button className={primary} disabled={busy || !deviceName.trim()}>Créer un lien d’association</button>
+        <button className={primary} disabled={busy || !deviceName.trim()}>Créer un code d’association</button>
       </form>
-      {pairingLink && <div className="flex flex-wrap gap-2 rounded-xl bg-lightGrey p-3">
-        <a href={pairingLink} target="_blank" rel="noreferrer" className={secondary}>Associer cet appareil</a>
-        <button type="button" className={secondary} onClick={() => run(() => navigator.clipboard.writeText(pairingLink), "Lien copié.")}>Copier le lien</button>
-        <input className={`${control} w-full`} aria-label="Lien d’association" readOnly value={pairingLink} onFocus={(event) => event.target.select()} />
+      {pairingCode && <div className="grid gap-3 rounded-xl bg-lightGrey p-3">
+        <p className="text-sm text-darkBlue/75">Ouvrez l’application Pointeuse sur la tablette, puis collez ce code dans le champ d’association. Il est valable 10 minutes.</p>
+        <div className="flex items-center gap-2">
+          <input className={`${control} w-full flex-1`} aria-label="Code d’association" readOnly value={pairingCode} onFocus={(event) => event.target.select()} />
+          <button type="button" className={`${secondary} shrink-0`} aria-label="Copier le code" title="Copier le code" onClick={() => run(() => navigator.clipboard.writeText(pairingCode), "Code copié.")}><Copy size={18} aria-hidden="true" /></button>
+        </div>
       </div>}
       {info?.devices?.length ? <ul className="divide-y divide-darkBlue/10 rounded-xl border border-darkBlue/10">
         {info.devices.map((device) => <li key={device._id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
@@ -145,7 +146,7 @@ export default function ClockManagement({ restaurantId, root, onBusyChange }) {
             <button className={primary} disabled={busy} onClick={() => run(async () => {
               await axios.delete(`${root}/devices/${device._id}`, getAuthConfig());
               setPendingRevoke(null);
-              setPairingLink("");
+              setPairingCode("");
               await load();
             }, "Accès de la tablette révoqué.")}>Confirmer la révocation</button>
           </div> : <button className={secondary} disabled={busy} onClick={() => setPendingRevoke(device._id)}>Révoquer</button>}
@@ -158,10 +159,5 @@ export default function ClockManagement({ restaurantId, root, onBusyChange }) {
       {legacy > 0 && <button className={secondary} disabled={busy} onClick={syncLegacy}>Synchroniser les anciens pointages ({legacy})</button>}
       {recoveryCount > 0 && <button className={secondary} disabled={busy} onClick={exportRecovery}>Exporter pour régularisation ({recoveryCount})</button>}
     </section>}
-    <footer className="flex justify-end border-t border-darkBlue/10 pt-4">
-      <a href={tabletPath} target="_blank" rel="noreferrer" className={secondary}>
-        <ExternalLink size={15} /> Ouvrir l’application
-      </a>
-    </footer>
   </div>;
 }

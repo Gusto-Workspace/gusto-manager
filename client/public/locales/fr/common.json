@@ -1,5 +1,12 @@
 {
   "nav": {
+    "personalPlanning": "Planning",
+    "personalAbsences": "Absences",
+    "personalDocuments": "Documents",
+    "personalTraining": "Formations",
+    "personalHours": "Horaires pointés",
+    "module": "Module",
+    "modules": "Modules",
     "dashboard": "Dashboard",
     "restaurant": "Infos restaurant",
     "menus": "Les menus",

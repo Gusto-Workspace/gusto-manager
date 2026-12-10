@@ -30,8 +30,11 @@ test("personal shifts use the restaurant time zone, elapsed time and actual abse
 
 test("published planning and leave notification links select the expected destination", () => {
   assert.equal(resolvePersonalSection({ planningDate: "2026-10-26" }), "planning");
-  assert.equal(resolvePersonalSection({ planningDate: "2026-02-31" }), "home");
+  assert.equal(resolvePersonalSection({ planningDate: "2026-02-31" }), "planning");
   assert.equal(resolvePersonalSection({ leave: true }), "requests");
   assert.equal(resolvePersonalSection({ tab: "documents" }), "documents");
-  assert.equal(resolvePersonalSection({ tab: "/dashboard/employees" }), "home");
+  assert.equal(resolvePersonalSection({ tab: "/dashboard/employees" }), "planning");
+  assert.equal(resolvePersonalSection({}), "planning");
+  assert.equal(resolvePersonalSection({ tab: "home" }), "planning");
+  assert.equal(resolvePersonalSection({ tab: "account" }), "planning");
 });

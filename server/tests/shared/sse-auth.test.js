@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const { EventEmitter } = require("node:events");
 
 process.env.JWT_SECRET ||= "sse-auth-test-secret";
 
@@ -7,6 +8,24 @@ const jwt = require("jsonwebtoken");
 const express = require("express");
 const OwnerModel = require("../../models/owner.model");
 const authenticateToken = require("../../middleware/authentificate-token");
+
+test("support audit omits the selected successful requests but records failures and other writes", async (t) => {
+  t.mock.method(OwnerModel, "findById", () => ({ select: () => ({ lean: async () => ({ sessionVersion: 0 }) }) }));
+  const entries = [];
+  t.mock.method(console, "info", (label, event) => { if (label === "[support-audit]") entries.push(event); });
+  const token = jwt.sign({ id: "owner-id", role: "owner", superAdmin: true,
+    authMethod: "super_admin", superAdminSessionId: "fixture-session" }, process.env.JWT_SECRET);
+  const lookup = "/restaurants/:restaurantId/callsense/customer-identities";
+  const device = "/restaurants/:restaurantId/time-clock/devices/:deviceId";
+  const devices = "/restaurants/:restaurantId/time-clock/devices";
+  for (const [method, route, status] of [["POST", lookup, 200], ["POST", lookup, 403], ["DELETE", device, 204], ["DELETE", device, 403], ["POST", devices, 201], ["POST", devices, 403], ["POST", device, 200], ["POST", "/restaurants/:restaurantId/other", 200]]) {
+    const req = { headers: { authorization: `Bearer ${token}` }, method, route: { path: route } };
+    const res = Object.assign(new EventEmitter(), { statusCode: status });
+    await authenticateToken(req, res, () => {});
+    res.emit("finish");
+  }
+  assert.deepEqual(entries.map(({ method, route, status }) => [method, route, status]), [["POST", lookup, 403], ["DELETE", device, 403], ["POST", devices, 403], ["POST", device, 200], ["POST", "/restaurants/:restaurantId/other", 200]]);
+});
 
 const {
   _addClient: addClient,

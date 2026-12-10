@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
-import Link from "next/link";
-import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Coffee, Utensils, UsersRound } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Coffee, Utensils } from "lucide-react";
 import { useTranslation } from "next-i18next";
 import { ClockDialog } from "../time-clock/register-controls.time-clock.component";
+import MySpaceHeading from "./heading.my-space.component";
 import { isPlanningDate, movePersonalPlanning, personalShifts, planningDateKey, planningDateLabel, planningRange,
   planningTimeLabel, shiftsForDate } from "./my-space-planning.utils.mjs";
 
@@ -88,7 +88,7 @@ export function PersonalShiftDetails({ shift, onClose }) {
   </ClockDialog>;
 }
 
-export default function PlanningMySpaceComponent({ schedule, canManage, initialPlanningDate }) {
+export default function PlanningMySpaceComponent({ schedule, initialPlanningDate }) {
   const { t, i18n } = useTranslation("myspace");
   const locale = i18n.language === "en" ? "en-GB" : "fr-FR";
   const today = planningDateKey(new Date());
@@ -104,15 +104,16 @@ export default function PlanningMySpaceComponent({ schedule, canManage, initialP
       planningDateLabel(range.to, locale, { day: "numeric", month: "short", year: "numeric" })].join(" – ");
   const dates = view === "month" ? range.dates.filter((key) => shiftsForDate(schedule.shifts, key).length) : range.dates;
   return <section id="my-planning" className="grid min-w-0 gap-5" aria-label={t("workspace.planning")}>
-    <div className="grid gap-4 rounded-2xl border border-darkBlue/10 bg-white p-4 midTablet:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 rounded-xl bg-lightGrey p-1" aria-label={t("workspace.planningView")}>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+        <MySpaceHeading icon={CalendarDays} title={t("workspace.planning")} description={t("workspace.planningDescription")} />
+        <div role="group" className="relative grid grid-cols-2 rounded-xl border border-darkBlue/15 bg-white p-1" aria-label={t("workspace.planningView")}>
+          <span aria-hidden="true" className={`pointer-events-none absolute bottom-1 left-1 top-1 w-[calc(50%-4px)] rounded-lg bg-darkBlue shadow-sm transition-transform duration-200 ease-out motion-reduce:transition-none ${view === "month" ? "translate-x-full" : "translate-x-0"}`} />
           {["week", "month"].map((mode) => <button key={mode} type="button" aria-pressed={view === mode}
-            className={`min-h-10 rounded-lg px-4 text-sm font-semibold ${view === mode ? "bg-darkBlue text-white" : "text-darkBlue/75"}`}
+            className={`relative min-h-10 rounded-lg px-4 text-sm font-semibold transition-colors duration-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet motion-reduce:transition-none ${view === mode ? "text-white" : "text-darkBlue/75 hover:text-darkBlue"}`}
             onClick={() => setView(mode)}>{t(`workspace.${mode}`)}</button>)}
         </div>
-        {canManage && <Link className={control} href="/dashboard/employees/planning"><UsersRound size={17} aria-hidden="true" />{t("workspace.team")}</Link>}
-      </div>
+    </div>
+    <div className="grid gap-4 rounded-2xl border border-darkBlue/10 bg-white p-4 midTablet:p-5">
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2">
         <button type="button" className={control} onClick={() => setDate(movePersonalPlanning(date, view, -1))} aria-label={t("workspace.previous")}><ChevronLeft size={20} /></button>
         <p className="text-center text-sm font-semibold capitalize midTablet:text-base" aria-live="polite">{caption}</p>
@@ -134,7 +135,7 @@ export default function PlanningMySpaceComponent({ schedule, canManage, initialP
         {dates.map((key) => {
           const shifts = shiftsForDate(schedule.shifts, key);
           return <li key={key} className={`min-w-0 rounded-2xl border p-3.5 ${key === today ? "border-violet/35 bg-violet/10" : "border-darkBlue/10 bg-white/60"}`}>
-            <h3 className="mb-3 flex items-center justify-between gap-2 text-sm font-semibold capitalize">
+            <h3 className="mb-3 flex min-h-7 items-center justify-between gap-2 text-sm font-semibold capitalize">
               <span className="min-w-0">{planningDateLabel(key, locale, weekday)}</span>
               {key === today && <span className="ml-auto shrink-0 rounded-md bg-violet px-2 py-1 text-[10px] font-semibold normal-case text-white">{t("workspace.today")}</span>}
             </h3>

@@ -1,8 +1,6 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import Head from "next/head";
-import Link from "next/link";
 import { useRouter } from "next/router";
-import { ArrowLeft } from "lucide-react";
 
 // I18N
 import { serverSideTranslations } from "next-i18next/serverSideTranslations";
@@ -98,10 +96,6 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            {role === "employee" && <Link href="/dashboard/my-space?tab=account"
-              className="flex min-h-11 w-fit items-center gap-2 rounded-xl bg-white px-4 text-sm font-semibold text-violet">
-              <ArrowLeft size={17} aria-hidden="true" />{t("myspace:workspace.account")}
-            </Link>}
             <div id="personal-profile" className="scroll-mt-4">
               {error ? <button type="button" onClick={fetchUserData}
                 className="min-h-11 rounded-xl border border-darkBlue/15 bg-white px-3 text-sm font-semibold" role="alert">

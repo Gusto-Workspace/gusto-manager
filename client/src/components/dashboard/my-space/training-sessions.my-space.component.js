@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import axios from "axios";
-import { StudySvg } from "@/components/_shared/_svgs/_index";
+import { GraduationCap } from "lucide-react";
+import { useTranslation } from "next-i18next";
+import MySpaceHeading from "./heading.my-space.component";
 
 function fmtDate(d) {
   try {
@@ -36,6 +38,7 @@ export default function TrainingSessionsMySpaceComponent({
   employeeId,
   restaurantId,
 }) {
+  const { t } = useTranslation("myspace");
   const [trainingSessions, setTrainingSessions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState({});
@@ -127,17 +130,7 @@ export default function TrainingSessionsMySpaceComponent({
 
   return (
     <section className="flex flex-col gap-6">
-      <div className="flex justify-between items-center">
-        <div className="flex gap-2 items-center">
-          <StudySvg
-            width={30}
-            height={30}
-            fillColor="#131E3690"
-            strokeColor="#131E3690"
-          />
-          <h1 className="pl-2 py-1 text-xl tablet:text-2xl">Mes formations</h1>
-        </div>
-      </div>
+      <MySpaceHeading icon={GraduationCap} title={t("workspace.training")} description={t("workspace.trainingDescription")} />
 
       <div>
         {loading ? (

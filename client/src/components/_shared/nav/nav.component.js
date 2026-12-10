@@ -9,7 +9,8 @@ import {
 import { useRouter } from "next/router";
 import Link from "next/link";
 import Image from "next/image";
-import { ChevronRight } from "lucide-react";
+import { CalendarDays, ChevronDown, ChevronRight, Clock3, FileText, GraduationCap, LayoutGrid, Mail } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 
 // I18N
 import { useTranslation } from "next-i18next";
@@ -22,7 +23,9 @@ import { navItemsData } from "@/_assets/data/_index.data";
 import {
   DASHBOARD_HREF_OPTION_KEYS,
   getEmployeeDashboardOptions,
+  isEmployeeDashboardRouteAllowed,
 } from "@/_assets/utils/dashboard-access";
+import { resolvePersonalSection } from "@/components/dashboard/my-space/my-space-planning.utils.mjs";
 
 // ICONS
 import * as icons from "@/components/_shared/_svgs/_index";
@@ -42,11 +45,17 @@ export default function NavComponent({
   const [isTabletUp, setIsTabletUp] = useState(true);
   const [navHovered, setNavHovered] = useState(false);
   const [navExpanded, setNavExpanded] = useState(false);
+  const [modulesOpen, setModulesOpen] = useState(false);
+  const reduceMotion = useReducedMotion();
 
   const navRef = useRef(null);
   const navScrollRef = useRef(null);
 
   const navIsExpanded = !isTabletUp || navExpanded || navHovered;
+
+  useEffect(() => {
+    if (isTabletUp ? !navIsExpanded : !menuOpen) setModulesOpen(false);
+  }, [isTabletUp, menuOpen, navIsExpanded]);
 
   // ----- Styles communs -----
   const sidebarCls = `
@@ -273,6 +282,18 @@ export default function NavComponent({
   ]);
 
   const navigationItems = customItems || sortedNavItems;
+  const employeeNavigation = !customItems && restaurantContext.userConnected?.role === "employee";
+  const employeeModules = employeeNavigation ? sortedNavItems.filter((item) => item.href !== "/dashboard/my-space" &&
+    isEmployeeDashboardRouteAllowed(item.href, restaurantContext)) : [];
+  const options = restaurantContext.restaurantData?.options || {};
+  const personalItems = [
+    { section: "planning", label: "nav.personalPlanning", icon: CalendarDays },
+    { section: "requests", label: "nav.personalAbsences", icon: Mail },
+    { section: "documents", label: "nav.personalDocuments", icon: FileText },
+    ...(options.health_control_plan ? [{ section: "training", label: "nav.personalTraining", icon: GraduationCap }] : []),
+    ...(options.employees ? [{ section: "hours", label: "nav.personalHours", icon: Clock3 }] : []),
+  ];
+  const personalSection = resolvePersonalSection({ ...router.query, leave: router.query.leave || router.asPath.endsWith("#my-leave-requests") });
 
   return (
     <div>
@@ -289,7 +310,7 @@ export default function NavComponent({
       {/* Bouton hamburger mobile */}
       <button
         className="
-          fixed left-2 top-5 z-[150]
+          fixed left-2 top-2 z-[150]
           tablet:hidden desktop:hidden
           flex items-center justify-center
           w-[49px] h-[49px]
@@ -401,7 +422,43 @@ export default function NavComponent({
 
           {/* Items */}
           <ul className={navListCls}>
-            {navigationItems.map((item) => {
+            {employeeNavigation && personalItems.map(({ section, label, icon: Icon }) => {
+              const href = section === "planning" ? "/dashboard/my-space" : `/dashboard/my-space?tab=${section}`;
+              const active = router.pathname === "/dashboard/my-space" && personalSection === section;
+              return <li key={section}><Link href={href} onClick={(event) => handleLinkClick(event, href)}
+                aria-current={active ? "page" : undefined} title={t(label)}
+                className={`${navItemBaseCls} ${navItemEnabledCls} ${active ? navItemActiveCls : ""}`}>
+                <span className={iconSlotCls}><span className={`${iconChipBase} ${active ? iconChipActive : iconChipInactive}`}><Icon size={20} aria-hidden="true" /></span></span>
+                <span className={navLabelCls}>{t(label)}</span>
+              </Link></li>;
+            })}
+            {employeeNavigation && employeeModules.length > 0 && <li>
+              <button type="button" className={`${navItemBaseCls} ${navItemEnabledCls}`}
+                aria-expanded={navIsExpanded && modulesOpen} aria-controls="employee-navigation-modules"
+                title={t(employeeModules.length === 1 ? "nav.module" : "nav.modules")}
+                onClick={() => { if (!navIsExpanded) { setNavExpanded(true); setModulesOpen(true); } else setModulesOpen((open) => !open); }}>
+                <span className={iconSlotCls}><span className={`${iconChipBase} ${iconChipInactive}`}><LayoutGrid size={20} aria-hidden="true" /></span></span>
+                <span className={`${navLabelCls} flex items-center justify-between pr-3`}><span>{t(employeeModules.length === 1 ? "nav.module" : "nav.modules")}</span>
+                  <ChevronDown size={18} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${modulesOpen ? "rotate-180" : ""}`} /></span>
+              </button>
+              <AnimatePresence initial={false}>
+                {modulesOpen && navIsExpanded && <motion.ul id="employee-navigation-modules" initial={reduceMotion ? false : { height: 0, opacity: 0 }}
+                  animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }}
+                  transition={{ duration: reduceMotion ? 0 : 0.2 }} className="overflow-hidden">
+                  {employeeModules.map((item) => {
+                    const Icon = icons[item.icon];
+                    const active = isActive(item.href);
+                    return <li key={item.href} className="mt-1"><Link href={item.href} onClick={(event) => handleLinkClick(event, item.href)}
+                      aria-current={active ? "page" : undefined}
+                      className={`ml-12 flex min-h-10 items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium ${active ? "bg-blue/10 text-blue" : "text-darkBlue/80 hover:bg-blue/10"}`}>
+                      {Icon && <span className="shrink-0"><Icon width={18} height={18} fillColor={active ? "#3f7eff" : "#131E3699"} strokeColor={active ? "#3f7eff" : "#131E3699"} /></span>}
+                      <span>{t(item.label)}</span>
+                    </Link></li>;
+                  })}
+                </motion.ul>}
+              </AnimatePresence>
+            </li>}
+            {!employeeNavigation && navigationItems.map((item) => {
               const Icon = icons[item.icon];
               const isCustomItem = Boolean(customItems);
               const active = isCustomItem

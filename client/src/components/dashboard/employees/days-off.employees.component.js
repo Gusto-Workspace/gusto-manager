@@ -2,7 +2,7 @@ import Link from "next/link";
 import { useRouter } from "next/router";
 import { useContext, useEffect, useState } from "react";
 import axios from "axios";
-import { CalendarDays, ChevronRight, Search } from "lucide-react";
+import { CalendarDays, ChevronRight, LoaderCircle, Search } from "lucide-react";
 import { useTranslation } from "next-i18next";
 import frenchPlanning from "../../../../public/locales/fr/planning.json";
 import { GlobalContext } from "@/contexts/global.context";
@@ -55,6 +55,14 @@ export function LeaveForm({ entry, people, categoryLabel, restaurantId, selected
   const absence = entry.mode === "absence";
   const edit = Boolean(entry.request);
   const options = useAbsenceOptions(restaurantId, personal);
+  const [showOptionsLoading, setShowOptionsLoading] = useState(false);
+  const optionsLoading = !options.types && !options.error;
+  useEffect(() => {
+    setShowOptionsLoading(false);
+    if (!optionsLoading) return;
+    const timer = setTimeout(() => setShowOptionsLoading(true), 1000);
+    return () => clearTimeout(timer);
+  }, [optionsLoading]);
   const previousType = entry.request?.absenceType;
   const categories = [...new Set([...(options.types || []), ...(previousType ? [previousType] : [])])];
   const person = people.find(({ id }) => id === form.employeeId);
@@ -95,11 +103,8 @@ export function LeaveForm({ entry, people, categoryLabel, restaurantId, selected
   }
 
   return (
-    <ClockDialog title={edit ? absence ? "Modifier l’absence" : "Modifier la demande" : absence ? "Enregistrer une absence" : "Nouvelle demande de congé"} onClose={() => { if (!busy) onClose(); }}>
+    <ClockDialog title={edit ? absence ? "Modifier l’absence" : "Modifier la demande" : absence ? "Enregistrer une absence" : "Nouvelle demande d’absence"} onClose={() => { if (!busy) onClose(); }}>
       <form onSubmit={submit} className="grid gap-4">
-        {!edit && !absence && <p className="rounded-lg bg-lightGrey px-3 py-2 text-sm text-darkBlue/80">
-          La demande est créée avec le statut En attente. Elle sera ajoutée au planning après approbation.
-        </p>}
         <fieldset disabled={busy} className="grid gap-3 midTablet:grid-cols-2">
           {!personal && <label className="grid gap-1 text-sm font-semibold">
             Salarié
@@ -110,13 +115,19 @@ export function LeaveForm({ entry, people, categoryLabel, restaurantId, selected
           </label>}
           <label className="grid gap-1 text-sm font-semibold">
             Type d’absence
-            <select className={control} disabled={!options.types} value={form.absenceType} onChange={(event) => change("absenceType", event.target.value)}>
-              <option value="">Non précisé</option>
-              {categories.map((category) => <option key={category} value={category}>{categoryLabel(category)}</option>)}
-            </select>
+            <span className="relative flex min-w-0">
+              <select className={`${control} w-full`} disabled={!options.types} value={form.absenceType} onChange={(event) => change("absenceType", event.target.value)}>
+                <option value="">Non précisé</option>
+                {categories.map((category) => <option key={category} value={category}>{categoryLabel(category)}</option>)}
+              </select>
+              {optionsLoading && showOptionsLoading && <span role="status" className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 text-darkBlue/60">
+                <LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                <span className="sr-only">Chargement des motifs…</span>
+              </span>}
+            </span>
           </label>
-          {!options.types && (options.error ? <button type="button" className="text-left text-sm text-blue underline"
-            onClick={options.retry}>Réessayer de charger les motifs</button> : <span role="status">Chargement des motifs…</span>)}
+          {!options.types && options.error && <button type="button" className="text-left text-sm text-blue underline"
+            onClick={options.retry}>Réessayer de charger les motifs</button>}
           <label className="grid gap-1 text-sm font-semibold midTablet:col-span-2">
             Durée
             <select className={control} value={form.type} onChange={(event) => change("type", event.target.value)}>
