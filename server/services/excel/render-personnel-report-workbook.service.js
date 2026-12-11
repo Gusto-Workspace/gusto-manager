@@ -248,25 +248,33 @@ function appendEmployeeSheet(sheet, report, item, items, premiums, specialHeader
   }
   if (item.declaredDays?.length) {
     sheet.rows.push(line([]), title("Déclarations du forfait en jours"),
-      header(["Date", "Travaillé (j)", "Absence (j)", "Repos (j)", "Qualification du repos", "Observation sur la charge de travail"]));
-    for (const { date, values: { worked, absent, rest, restType, workloadNote } } of item.declaredDays) {
-      sheet.rows.push(line([dateCell(date), numberCell(worked), numberCell(absent), numberCell(rest), forfaitRestTypes[restType], workloadNote]));
+      header(["Date", "Travaillé (j)", "Absence (j)", "Repos (j)", "Qualification du repos", "Observation sur la charge de travail",
+        "Repos quotidien déclaré (h)", "Suivi de la charge"]));
+    for (const { date, values: { worked, absent, rest, restType, workloadNote, restHours, workloadAlert } } of item.declaredDays) {
+      sheet.rows.push(line([dateCell(date), numberCell(worked), numberCell(absent), numberCell(rest), forfaitRestTypes[restType], workloadNote,
+        numberCell(restHours), workloadAlert ? "Charge à examiner" : null]));
     }
   }
   if (item.extraEngagements?.length) {
     sheet.rows.push(line([]), title("Vacations"), header(["Référence", "Début", "Fin", "Taux contractuel (€)",
-      "Brut total déclaré (€)", "Indemnité de congés HCR (€)"]));
-    for (const { reference, date, end, hourlyRate, gross, leaveIndemnity } of item.extraEngagements) {
-      sheet.rows.push(line([reference, dateCell(date), dateCell(end), numberCell(hourlyRate), numberCell(gross), numberCell(leaveIndemnity)]));
+      "Brut total déclaré (€)", "Indemnité de congés HCR (€)", "Heures retenues (h)", "Heures supplémentaires (h)",
+      "Nuit (h)", "Dimanche (h)", "Jours fériés (h)", "1er Mai (h)", "Majoration heures supplémentaires (€)",
+      "Majoration nuit (€)", "Majoration dimanche (€)", "Majoration jours fériés (€)", "Indemnité 1er Mai (€)"]));
+    for (const vacation of item.extraEngagements) {
+      const { reference, date, end, hourlyRate, gross, leaveIndemnity } = vacation;
+      sheet.rows.push(line([reference, dateCell(date), dateCell(end), numberCell(hourlyRate), numberCell(gross), numberCell(leaveIndemnity),
+        ...["worked", "overtime", "night", "sunday", "holiday", "mayDay"].map((key) => numberCell(vacation[key] == null ? null : vacation[key] / 60)),
+        ...["overtimeAmount", "nightAmount", "sundayAmount", "holidayAmount", "mayDayIndemnity"].map((key) => numberCell(vacation[key]))]));
     }
   }
   if (item.contractRates?.length) {
-    const dated = item.contractRates.some(({ contractType }) => contractType);
+    const dated = item.contractRates.some((record) => Object.hasOwn(record, "weeklyHours"));
     sheet.rows.push(line([]), title(dated ? "Contrats et avenants de la période" : "Taux horaires contractuels"),
-      header(["Du", "Au", "Taux horaire brut contractuel (€)", ...(dated ? ["Contrat", "Volume hebdomadaire (h)", "Volume mensualisé (h)"] : [])]));
-    for (const { from, to, hourlyRate, contractType, weeklyHours, monthlyHours } of item.contractRates) {
+      header(["Du", "Au", "Taux horaire brut contractuel (€)", ...(dated
+        ? ["Contrat", "Volume hebdomadaire (h)", "Volume mensualisé (h)", "Salaire mensuel brut (€)", "Poste"] : [])]));
+    for (const { from, to, hourlyRate, contractType, weeklyHours, monthlyHours, grossSalary, post } of item.contractRates) {
       sheet.rows.push(line([dateCell(from), dateCell(to), numberCell(hourlyRate),
-        ...(dated ? [contractType, numberCell(weeklyHours), numberCell(monthlyHours)] : [])]));
+        ...(dated ? [contractType, numberCell(weeklyHours), numberCell(monthlyHours), numberCell(grossSalary), post] : [])]));
     }
   }
 }

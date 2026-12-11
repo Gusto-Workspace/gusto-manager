@@ -570,7 +570,12 @@ test("admin preview, atomic import, report, retry and guarded removal on an isol
     assert.deepEqual(await (await request(`${payroll}/leave/${current.to}?latest=true`, {}, "otherOwner")).json(), { date });
     const contract = await (await request(`${payroll}/contract/-`, {}, "otherOwner")).json();
     assert.equal((await request(`${payroll}/contract/-`,
-      json({ revision: contract.revision, values: { ...contract.values, grossSalary: 2300 } }, "PUT"), "otherOwner")).status, 200);
+      json({ revision: contract.revision, values: { ...contract.values, grossSalary: 2300 } }, "PUT"), "otherOwner")).status, 409);
+    const dossier = `${pathname}/profile/${id}`;
+    const { contractEdit } = await (await request(dossier, {}, "otherOwner")).json();
+    const salaryDate = next.plus({ months: 1 }).startOf("month").toISODate();
+    assert.equal((await request(dossier + "/contract-change", json({ mode: "amendment", date: salaryDate,
+      token: contractEdit.token, changes: { grossSalary: 2300 } }), "otherOwner")).status, 200);
     assert.equal((await request(`${payroll}/leave/${date}`, json({ revision: balance.revision,
       values: { ...balance.values, currentBalance: 10, leaveAvailable: 12 } }, "PUT"), "otherOwner")).status, 200);
     const member = `/restaurants/${other}/employees/${id}`;
@@ -669,9 +674,9 @@ test("admin preview, atomic import, report, retry and guarded removal on an isol
     assert.equal(await PersonnelInput.countDocuments({ employee: id, kind: "leave" }), 1);
     assert.equal((await PersonnelInput.findById(balance._id).lean()).values.currentBalance, 10);
     const latestContract = await PersonnelInput.findById(`${other}:${profile}:contract:-`).lean();
-    assert.equal(latestContract.values.grossSalary, 2300);
-    assert.equal(latestContract.values.hourlyRate, null);
-    assert.equal(latestContract.skelloEffectiveDates?.grossSalary, undefined);
+    assert.equal(latestContract.values.grossSalary, 1800);
+    assert.equal(latestContract.values.hourlyRate, undefined);
+    assert.equal(latestContract.skelloEffectiveDates.grossSalary, current.from);
     assert.equal(latestContract.skelloEffectiveDates.transport, current.from);
     const completedFile = fixture({ ...current, history: true, individual: { average: 14.87, rate: 12.25, balanceDate: date } });
     const completed = await (await send(url, { file: completedFile, choices: choice })).json();
@@ -681,7 +686,9 @@ test("admin preview, atomic import, report, retry and guarded removal on an isol
     assert.equal((await send(otherRealPath, { file: completedFile, token: completed.token, choices: choice })).status, 200);
     const complement = await PersonnelInput.findById(latestContract._id).lean();
     assert.equal(complement.values.hourlyRate, 12.25);
-    assert.equal(complement.values.grossSalary, 2300);
+    assert.equal(complement.values.grossSalary, 1800);
+    const amended = await getReport(salaryDate, salaryDate);
+    assert.equal(amended.rows[0].values.grossSalary, 2300);
     const historical = await getReport(previous.startOf("month").toISODate(), previous.endOf("month").toISODate());
     assert.equal(historical.rows[0].values.hourlyRate, 19.25);
 

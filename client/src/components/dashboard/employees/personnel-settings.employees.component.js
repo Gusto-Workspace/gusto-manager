@@ -446,13 +446,22 @@ function Counters({ leave, hours, change, backfill, setBackfill, endpoint }) {
   </>;
 }
 
-function GuaranteedHolidays({ dates, onChange }) {
+function GuaranteedHolidays({ dates, calendar, onChange }) {
   const currentYear = Number(parisPlanningDateKey(new Date()).slice(0, 4));
   const [year, setYear] = useState(currentYear);
   const selected = dates.filter((date) => date.startsWith(`${year}-`));
   return <details className="mt-4 border-t border-darkBlue/10 pt-3 text-sm">
     <summary className="cursor-pointer font-semibold">Jours fériés garantis HCR</summary>
     <p className="my-3 text-darkBlue/70">Pour un établissement permanent, choisissez les jours garantis. Le 1er Mai suit ses propres règles.</p>
+    <label className="mb-3 grid gap-1">
+      Calendrier applicable à l’établissement
+      <select className={input} value={calendar} onChange={(event) => onChange({ holidayCalendar: event.target.value })}>
+        {[["france", "National"], ["alsaceMoselle", "Alsace-Moselle"], ["alsaceMoselleGoodFriday", "Alsace-Moselle avec Vendredi saint applicable"],
+          ["guadeloupe", "Guadeloupe"], ["guyane", "Guyane"], ["martinique", "Martinique"], ["mayotte", "Mayotte"],
+          ["reunion", "La Réunion"], ["saintBarthelemy", "Saint-Barthélemy"], ["saintMartin", "Saint-Martin"]]
+          .map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+      </select>
+    </label>
     <label className="grid gap-1">
       Année du calendrier
       <select className={input} value={year} onChange={(event) => setYear(Number(event.target.value))}>
@@ -467,7 +476,7 @@ function GuaranteedHolidays({ dates, onChange }) {
             const date = event.target.value;
             const next = dates.filter((item) => item !== selected[index]);
             if (date && !next.includes(date)) next.push(date);
-            onChange(next.sort());
+            onChange({ guaranteedHolidays: next.sort() });
           }} />
       </label>)}
     </div>
@@ -723,7 +732,8 @@ export default function PersonnelSettings({ restaurantId, employees = [] }) {
               {ruleTab === "counters" && <Counters leave={rules.leaveRules} hours={rules.hoursRules} change={change}
                 backfill={backfill} setBackfill={setBackfill} endpoint={reportEndpoint} />}
               {ruleTab === "counters" && convention === "1979" && <GuaranteedHolidays
-                dates={rules.overtime.guaranteedHolidays || []} onChange={(guaranteedHolidays) => change("overtime", { guaranteedHolidays })} />}
+                dates={rules.overtime.guaranteedHolidays || []} calendar={rules.overtime.holidayCalendar || "france"}
+                onChange={(values) => change("overtime", values)} />}
               {ruleTab === "report" && <Overtime value={rules.overtime} convention={convention} change={(values) => change("overtime", values)} />}
               {ruleTab === "general" && <>
                 <Row label="Convention collective" help="convention"><Dropdown name="Convention collective" value={convention}

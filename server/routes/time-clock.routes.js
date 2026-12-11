@@ -51,6 +51,8 @@ const { buildPersonnelReport, validateReportFilters, listWeeks } = require("../s
 const { validInputDate, validateValues, restaurantInputKinds, indexReportInputs, planningHourlyCost } = require("../services/employees/personnel-report-pay.service");
 const { versionedCollectiveKinds, ruleAt, overtimePlanningField } = require("../services/employees/personnel-report-rule-dates.service");
 const { HrConfigurationError } = require("../services/employees/hr-configuration-format.service");
+const { contractState, saveContractChange } = require("../services/employees/employee-contract.service");
+const { planningFence } = require("../services/employees/planning-period.service");
 const { readMealRules, clockMealProposal, mealRuleAt, mealEligible, validTaken } = require("../services/employees/taken-meals.service");
 const { previewLeaveBackfill, applyLeaveBackfill } = require("../services/employees/hr-leave-backfill.service");
 const { ledgerStart, contractualSchedule, planningContractTarget, annualPeriod, restCounters, canUseLegacyContract } = require("../services/employees/personnel-report-ledgers.service");
@@ -434,7 +436,7 @@ router.get(`${reportPath}/profile/:employeeId`, authenticateToken, requirePerson
     if (!isValidObjectId(employeeId)) return res.status(400).json({ message: "Salarié invalide." });
     const restaurant = req.personnelReportRestaurant;
     const member = await EmployeeModel.findOne(workforceHistoryRoster(restaurantId, restaurant, null, [employeeId]))
-      .select("dateOnPost restaurantProfiles._id restaurantProfiles.restaurant restaurantProfiles.archivedAt restaurantProfiles.employment restaurantProfiles.snapshot.dateOnPost").lean();
+      .select("dateOnPost post restaurantProfiles._id restaurantProfiles.restaurant restaurantProfiles.archivedAt restaurantProfiles.employment restaurantProfiles.snapshot.dateOnPost restaurantProfiles.snapshot.post").lean();
     const profile = findRestaurantProfile(member, restaurantId);
     if (!profile) return res.status(404).json({ message: "Salarié introuvable dans ce restaurant." });
     const now = DateTime.now().setZone("Europe/Paris");
@@ -442,7 +444,7 @@ router.get(`${reportPath}/profile/:employeeId`, authenticateToken, requirePerson
     const [records, result] = await Promise.all([
       PersonnelReportInput.find({ restaurant: restaurantId, employee: employeeId, profile: profile._id,
         kind: { $in: ["contract", "contractPeriod", "amendment", "dayForfait", "annual", "restRule", "extraEngagement"] } })
-        .sort({ date: -1 }).select("kind date values -_id").lean(),
+        .sort({ date: -1 }).select("kind date values revision").lean(),
       loadPersonnelReport(restaurant, restaurantId, { from: today, to: today, employeeId }),
     ]);
     const values = result.report.rows[0]?.values || {};
@@ -462,8 +464,18 @@ router.get(`${reportPath}/profile/:employeeId`, authenticateToken, requirePerson
       hours: Object.hasOwn(values, "counterEnd"),
     };
     const list = (key, label, unit) => ({ key, label, unit, value: values[key] ?? null });
+    const leaveStatus = result.report.rows[0]?.leaveStatus ?? null;
+    const leaveTotal = (left, right) => [values[left], values[right]].every(Number.isFinite)
+      ? Math.round((values[left] + values[right]) * 100) / 100 : null;
+    const leaveBalances = values.leaveAvailable != null || leaveStatus === "automatic"
+      ? [
+        { key: "leaveAcquired", label: "Congés acquis", unit: "days", value: leaveTotal("previousAcquired", "currentAcquired") },
+        { key: "leaveUsed", label: "Congés pris", unit: "days", value: leaveTotal("previousUsed", "currentUsed") },
+        ...(values.scheduled > 0 ? [list("scheduled", "Congés planifiés", "days")] : []),
+      ] : [];
     const balances = [
       list("leaveAvailable", "Congés payés disponibles", "days"),
+      ...leaveBalances,
       ...(regimes.hours ? [list("counterEnd", "Compteur d’heures", "minutes"), list("recoveryBalance", "Repos à récupérer", "minutes")] : []),
       ...(regimes.annual ? [list("annualRemaining", "Heures restant dans le cycle annuel", "minutes")] : []),
       ...(regimes.dayForfait ? [list("dayForfaitRemaining", "Jours restant au forfait", "days")] : []),
@@ -472,14 +484,34 @@ router.get(`${reportPath}/profile/:employeeId`, authenticateToken, requirePerson
         return Object.hasOwn(values, key) ? [list(key, label, unit === "j" ? "days" : "hours")] : [];
       }),
     ];
+    const edit = contractState(member, profile, records, today);
+    const contractEdit = profile.archivedAt ? null : { token: edit.token, today, legacy: edit.legacy, payrollCode: edit.payrollCode,
+      current: edit.current };
     res.set("Cache-Control", "private, no-store");
-    return res.json({ balances, regimes, currentContract: showDatedContract ? {
+    return res.json({ balances, regimes, leaveStatus, currentContract: showDatedContract ? {
       date: currentPeriod?.date ?? null, type: currentPeriod?.values.contractType ?? null,
       weeklyHours: values.weeklyHours ?? null,
     } : null, remuneration: {
       hourlyRate: values.hourlyRate ?? null, grossSalary: values.grossSalary ?? null, monthlyHours: values.monthlyHours ?? null,
-    }, history: records.filter(({ kind }) => ["contractPeriod", "amendment"].includes(kind)) });
+    }, contractEdit, annualClosingAvailable: records.some((item) => item.kind === "annual" && item.values.target && annualPeriod(item).end <= today),
+    history: records.filter(({ kind }) => ["contractPeriod", "amendment"].includes(kind))
+      .map(({ kind, date, values: item }) => ({ kind, date, values: item })) });
   } catch (error) {
+    return next(error);
+  }
+});
+router.post(`${reportPath}/profile/:employeeId/contract-change`, authenticateToken, requirePersonnelReportAccess, async (req, res, next) => {
+  const { restaurantId, employeeId } = req.params;
+  if (!isValidObjectId(employeeId)) return res.status(400).json({ message: "Salarié invalide." });
+  if (!(req.personnelReportRestaurant.employees || []).some((id) => String(id) === employeeId)) {
+    return res.status(404).json({ message: "Salarié introuvable dans ce restaurant." });
+  }
+  try {
+    await saveContractChange({ restaurant: restaurantId, employee: employeeId, actor: String(req.user.id), request: req.body });
+    return res.json({ saved: true });
+  } catch (error) {
+    if (error instanceof HrConfigurationError) return res.status(error.status).json({ message: error.message });
+    if (error.code === 11000) return res.status(409).json({ message: "Cette fiche a changé. Rechargez-la." });
     return next(error);
   }
 });
@@ -538,7 +570,8 @@ router.get(`${reportPath}/planning-targets`, authenticateToken, requirePersonnel
         !info.contractEffectiveDates?.[field] || info.contractEffectiveDates[field] <= from));
       const periods = info?.contractPeriod || [];
       const contractAt = contractualSchedule(periods, amendments, { start: contractStart, end: contractEnd, weeklyHours: base,
-        hourlyRate: contract.hourlyRate, monthlyHours: contract.monthlyContractHours });
+        hourlyRate: contract.hourlyRate, grossSalary: contract.grossSalary,
+        monthlyHours: employment?.contractualUnit === "month" ? employment.contractualValue : contract.monthlyContractHours });
       const weeklyHours = contractAt(to)?.weeklyHours || null;
       const isExtra = !periods.length && employment?.contractType?.trim().toLowerCase() === "extra";
       const hasVacation = Boolean(info?.extraEngagement?.length);
@@ -554,8 +587,7 @@ router.get(`${reportPath}/planning-targets`, authenticateToken, requirePersonnel
       if (canEstimate) {
         for (let date = from; date <= to; date = addDaysToDateKey(date, 1)) {
           const active = contractAt(date);
-          hourlyCosts.add(active ? planningHourlyCost(periods.length ? { ...active, monthlyContractHours: active.monthlyHours }
-            : { ...contract, hourlyRate: active.hourlyRate },
+          hourlyCosts.add(active ? planningHourlyCost({ ...active, monthlyContractHours: active.monthlyHours },
             employerChargesPercent) : null);
         }
       }
@@ -564,7 +596,7 @@ router.get(`${reportPath}/planning-targets`, authenticateToken, requirePersonnel
         weeklyHours: isDayForfait ? null : weeklyHours,
         isDayForfait,
         hasCounter: isDayForfait || Boolean((hourCounter?.start && hourCounter.start <= from && weeklyHours > 0 &&
-          !isExtra && contractStart && contractStart <= to && (!contractEnd || contractEnd >= from)) || hasAnnualCycle),
+          !isExtra && contractAt(to)?.start) || hasAnnualCycle),
         ...(employerChargesPercent !== null && { hourlyCost: hourlyCosts.size === 1 ? [...hourlyCosts][0] : null }),
       };
     }
@@ -573,6 +605,64 @@ router.get(`${reportPath}/planning-targets`, authenticateToken, requirePersonnel
     return next(error);
   }
 });
+
+const personalForfaitPath = "/restaurants/:restaurantId/employees/day-forfait/me";
+async function personalForfait(req, res, next) {
+  res.set("Cache-Control", "private, no-store");
+  const { restaurantId, date: selectedDate } = req.params;
+  const today = toLocalDateKey(new Date());
+  const date = selectedDate || today;
+  const employee = req.user?.id;
+  if (!isValidObjectId(restaurantId) || !isValidDateKey(date) || date > today) {
+    return res.status(400).json({ message: "Vérifiez la date de déclaration." });
+  }
+  if (req.user?.role !== "employee" || String(req.user.restaurantId) !== restaurantId) {
+    return res.status(403).json({ message: "Accès au forfait personnel refusé." });
+  }
+  try {
+    const access = await getAccessContext(req, restaurantId);
+    if (access.error || access.restaurant.options?.employees !== true) return res.status(403).json({ message: "Accès au forfait personnel refusé." });
+    const profile = findRestaurantProfile(access.currentEmployee, restaurantId);
+    if (!profile || profile.archivedAt) return res.status(403).json({ message: "Accès au forfait personnel refusé." });
+    const scope = { restaurant: restaurantId, employee, profile: profile._id };
+    const cycle = { ...scope, kind: "dayForfait", date: { $lte: date }, "values.end": { $gte: date }, "values.initialized": { $lte: date } };
+    if (!selectedDate) return res.json({ active: Boolean(await PersonnelReportInput.exists(cycle)) });
+    const id = `${restaurantId}:${profile._id}:dayEntry:${date}`;
+    if (req.method === "GET") {
+      if (!await PersonnelReportInput.exists(cycle)) return res.status(404).json({ message: "Aucun forfait en jours ne couvre cette déclaration." });
+      const current = await PersonnelReportInput.findById(id).select("values revision").lean();
+      return res.json({ values: current?.values || {}, revision: current?.revision || 0 });
+    }
+    const values = validateValues("dayEntry", req.body?.values, date);
+    const revision = req.body?.revision;
+    if (!values || !Number.isSafeInteger(revision) || revision < 0 ||
+        (!values.worked && !values.absent && !values.rest)) {
+      return res.status(422).json({ message: "Renseignez le travail, une absence ou un repos pour cette journée." });
+    }
+    const saved = await EmployeeModel.db.transaction(async (session) => {
+      await planningFence(restaurantId, session);
+      const match = await EmployeeModel.updateOne({ _id: employee, restaurants: restaurantId,
+        accountType: { $ne: "accountant" },
+        restaurantProfiles: { $elemMatch: { _id: profile._id, restaurant: restaurantId, archivedAt: null } } },
+      { $inc: { __v: 1 } }, { session });
+      if (!match.matchedCount || !await PersonnelReportInput.exists(cycle).session(session)) return null;
+      if (await PlanningDay.exists({ restaurant: restaurantId, date, lockedAt: { $ne: null } }).session(session)) return null;
+      const current = await PersonnelReportInput.findById(id).select("values revision").session(session).lean();
+      if ((current?.revision || 0) !== revision || (current && !current.values.selfRecorded)) return null;
+      return PersonnelReportInput.findOneAndUpdate({ _id: id, revision }, {
+        $setOnInsert: { ...scope, kind: "dayEntry", date },
+        $set: { values: { ...values, selfRecorded: true }, updatedBy: String(employee) }, $inc: { revision: 1 },
+      }, { session, upsert: !current, new: true, setDefaultsOnInsert: false }).select("values revision").lean();
+    });
+    if (!saved) return res.status(409).json({ message: "Cette journée a changé, a été traitée par votre responsable ou est verrouillée." });
+    return res.json({ values: saved.values, revision: saved.revision });
+  } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ message: "Cette déclaration a changé. Rechargez-la." });
+    return next(error);
+  }
+}
+router.get(personalForfaitPath, authenticateToken, personalForfait);
+router.route(`${personalForfaitPath}/dayEntry/:date`).all(authenticateToken).get(personalForfait).put(personalForfait);
 
 async function reportInputHandler(req, res, next) {
   try {
@@ -591,14 +681,8 @@ async function reportInputHandler(req, res, next) {
       const restaurantProfile = findRestaurantProfile(employee, restaurantId);
       profile = restaurantProfile?._id;
       if (!profile) return res.status(404).json({ message: "Salarié introuvable dans ce restaurant." });
-      if (req.method === "PUT" && kind === "contract") {
-        const scopedStart = restaurantProfile.snapshot?.dateOnPost;
-        const startValue = scopedStart === undefined ? employee.dateOnPost : scopedStart;
-        const start = startValue ? toLocalDateKey(startValue) : null;
-        const end = req.body?.values?.contractEnd;
-        if (typeof end === "string" && start && end < start) {
-          return res.status(400).json({ message: "La fin du contrat doit suivre sa date de début." });
-        }
+      if (req.method === "PUT" && ["contract", "contractPeriod", "amendment"].includes(kind)) {
+        return res.status(409).json({ message: "Qualifiez la modification depuis la fiche du salarié." });
       }
     }
     const slot = kind === "extraEngagement" ? req.query.slot ?? "1" : "1";
@@ -638,13 +722,6 @@ async function reportInputHandler(req, res, next) {
       ...(kind === "leave" && { $unset: { source: 1 } }),
       ...(movement && { $push: { "values.entries": { ...values, at: new Date(), ...(kind === "restEntry" && { actor: String(req.user.id) }) } } }),
     };
-    if (kind === "contract" && revision > 0) {
-      const existing = await PersonnelReportInput.findOne({ _id: id, revision }).select("values skelloEffectiveDates").lean();
-      if (existing?.skelloEffectiveDates) {
-        update.$set.skelloEffectiveDates = Object.fromEntries(Object.entries(existing.skelloEffectiveDates)
-          .filter(([key]) => values[key] === existing.values[key]));
-      }
-    }
     const saveInput = (session) => PersonnelReportInput.findOneAndUpdate({ _id: id, revision }, update,
       { upsert: revision === 0, new: true, setDefaultsOnInsert: false, session }).select("values revision").lean();
     const saved = await EmployeeModel.db.transaction(async (session) => {
@@ -656,15 +733,6 @@ async function reportInputHandler(req, res, next) {
       if (kind === "extraEngagement" && await PersonnelReportInput.exists({ restaurant: restaurantId, profile, kind,
         date, _id: { $ne: id }, "values.reference": values.reference }).session(session)) {
         throw new HrConfigurationError("Cette référence de vacation est déjà utilisée pour cette date.", 422);
-      }
-      if (kind === "contractPeriod") {
-        const conflict = { restaurant: restaurantId, profile, kind, _id: { $ne: id },
-          ...(values.end && { date: { $lte: values.end } }),
-          $or: [{ "values.end": null }, { "values.end": { $gte: date } }],
-        };
-        if (await PersonnelReportInput.exists(conflict).session(session)) {
-          throw new HrConfigurationError("Les périodes de contrat se chevauchent. Renseignez la fin du contrat précédent, puis ajoutez le suivant.", 422);
-        }
       }
       if (kind === "dayForfait") {
         const scope = { restaurant: restaurantId, profile };
@@ -683,6 +751,31 @@ async function reportInputHandler(req, res, next) {
       if (kind === "dayEntry" && !await PersonnelReportInput.exists({ restaurant: restaurantId, profile, kind: "dayForfait",
         date: { $lte: date }, "values.initialized": { $lte: date }, "values.end": { $gte: date } }).session(session)) {
         throw new HrConfigurationError("Enregistrez une période de forfait couvrant cette date avant la déclaration.", 422);
+      }
+      if (kind === "dayEntry" && revision > 0) {
+        const current = await PersonnelReportInput.findById(id).select("values").session(session).lean();
+        const prior = current?.values;
+        if (prior?.selfRecorded) {
+          const employeeDeclaration = validateValues("dayEntry", prior, date);
+          update.$set.values = { ...values, employeeDeclaration };
+        } else if (prior?.employeeDeclaration) {
+          update.$set.values = { ...values, employeeDeclaration: prior.employeeDeclaration };
+        }
+      }
+      if (kind === "annual" && values.target) {
+        const end = annualPeriod({ date, values }).end;
+        const otherCycles = await PersonnelReportInput.find({ restaurant: restaurantId, profile, kind, _id: { $ne: id },
+          date: { $lte: end }, "values.target": { $gt: 0 } }).select("date values").session(session).lean();
+        if (otherCycles.some((item) => annualPeriod(item).end >= date)) {
+          throw new HrConfigurationError("Deux cycles d’annualisation ne peuvent pas se chevaucher.", 409);
+        }
+      }
+      if (kind === "hoursEntry" && values.annualClosing) {
+        const cycles = await PersonnelReportInput.find({ restaurant: restaurantId, profile, kind: "annual",
+          date: { $lte: date }, "values.target": { $gt: 0 } }).sort({ date: -1 }).session(session).select("date values").lean();
+        const closed = cycles.find((record) => annualPeriod(record).end <= date);
+        if (!closed || date > today) throw new HrConfigurationError("Indiquez une date comprise entre la clôture du cycle et aujourd’hui.", 422);
+        update.$push["values.entries"].annualCycleStart = closed.date;
       }
       return saveInput(session);
     });

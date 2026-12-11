@@ -3,15 +3,24 @@ const { getRangeBounds, toLocalDateKey } = require("./time-clock.service");
 const { payrollDayShares } = require("./time-clock-payroll.service");
 const { validAbsences, validWeekdays, absenceFractionsByDay } = require("./personnel-report-counters.service");
 const { effectiveContract, contractDayPortion, isGuaranteedHolidayDate } = require("./personnel-report-ledgers.service");
+const { holidayCalendars } = require("../excel/render-time-clock-export-workbook.service");
 
 const ZONE = "Europe/Paris";
 const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const minutes = (hours) => Math.round(hours * 60);
 const positiveOverlap = (start, end, from, to) => Math.max(0, (Math.min(+end, +to) - Math.max(+start, +from)) / 60_000);
+const withinBand = (lower, upper, previous, next) => upper > lower
+  ? Math.max(0, Math.min(upper, next) - Math.max(lower, previous)) : 0;
+const overtimeBands = (rule) => [[minutes(rule.ordinary), minutes(rule.firstEnd), rule.firstRate],
+  [minutes(rule.firstEnd), minutes(rule.secondEnd), rule.secondRate], [minutes(rule.secondEnd), Infinity, rule.lastRate]];
 
 function validateOvertimeRules(values) {
-  const { paidLeaveDays = null, plannedPause = null, employerChargesPercent = null, guaranteedHolidays } = values;
+  const { paidLeaveDays = null, plannedPause = null, employerChargesPercent = null, guaranteedHolidays, holidayCalendar } = values;
   const holidays = {};
+  if (holidayCalendar !== undefined) {
+    if (!holidayCalendars.includes(holidayCalendar)) return null;
+    holidays.holidayCalendar = holidayCalendar;
+  }
   if (guaranteedHolidays !== undefined) {
     if (!Array.isArray(guaranteedHolidays) || guaranteedHolidays.length > 36 ||
         !guaranteedHolidays.every(isGuaranteedHolidayDate) || new Set(guaranteedHolidays).size !== guaranteedHolidays.length) return null;
@@ -290,17 +299,15 @@ function calculateOvertime({ days, absences, shifts, weeks, rules, contractMinut
     for (let day = DateTime.fromISO(week.from, { zone: ZONE }); day.toISODate() <= week.to; day = day.plus({ days: 1 })) weekDates.push(day);
     const weekdayOrder = [...(rule.weekdays || Array.from({ length: rule.workdays }, (_, index) => index + 1))].sort((a, b) => a - b);
     const ordinary = rule.enabled ? minutes(rule.ordinary) : Infinity;
-    const bands = [[ordinary, minutes(rule.firstEnd), rule.firstRate],
-      [minutes(rule.firstEnd), minutes(rule.secondEnd), rule.secondRate],
-      [minutes(rule.secondEnd), Infinity, rule.lastRate]];
-    const between = (lower, upper, previous, next) => upper > lower ? Math.max(0, Math.min(upper, next) - Math.max(lower, previous)) : 0;
+    const bands = rule.enabled ? overtimeBands(rule) : [];
     const weekAbsences = absences.filter(({ start, end }) =>
       toLocalDateKey(start) <= week.to && toLocalDateKey(end) >= week.from);
     const timedSickness = rule.planningAttribution
       ? absenceFractionsByDay(weekAbsences.filter(({ type, unit }) => type === "sick_leave" && unit === "custom"),
         { weekdays: weekDates.map((day) => day.weekday) }, isHoliday, weekDates[0], weekDates.at(-1), 1500)
       : new Map();
-    const weeklyPlanning = rule.planningAttribution ? assigned : planned;
+    const engagementReview = requiresEngagementReview(week);
+    const weeklyPlanning = rule.planningAttribution && !engagementReview ? assigned : planned;
     // A dated activity can establish coverage for later weeks, without supplying a contract start
     // or counting the unobserved part of the first week as a full contractual week.
     const datedAmendment = amendments.some(({ date, values }) => values.weeklyHours > 0 && date <= week.from &&
@@ -353,8 +360,8 @@ function calculateOvertime({ days, absences, shifts, weeks, rules, contractMinut
     const isPartTime = !annualWeek && effectiveDays.every((day) => day.contractual < ordinary);
     const threshold = annualWeek ? (activeAnnual.weeklyLimit ? minutes(activeAnnual.weeklyLimit) : Infinity) : Math.max(target, ordinary);
     const complementEnd = target + Math.round(target * rule.complementBand / 100);
-    const reachesFullTime = rule.enabled && isPartTime && effective >= ordinary;
-    const hourlyRegime = !requiresEngagementReview(week) && !dayForfaitWeek;
+    const hourlyRegime = !engagementReview && !dayForfaitWeek;
+    const reachesFullTime = hourlyRegime && rule.enabled && isPartTime && effective >= ordinary;
     const complete = !needsValidation && volumeKnown && !missingContractStart && hourlyRegime && !annualBoundary;
     const recoveryUsed = effectiveDays.reduce((sum, day) => sum + day.recoveryUsed, 0);
     const counterEffective = effectiveDays.reduce((sum, day) => sum + day.worked + day.credited +
@@ -402,7 +409,7 @@ function calculateOvertime({ days, absences, shifts, weeks, rules, contractMinut
       let structural = 0;
       for (const [low, high, rate] of bands) {
         const fixed = annualWeek ? 0 : contractDayPortion(Math.max(0, Math.min(high, contractual) - low), day.weekday, weekdayOrder);
-        const extra = isPartTime || !annualCounts ? 0 : between(Math.max(low, threshold), high, cumulative, next);
+        const extra = isPartTime || !annualCounts ? 0 : withinBand(Math.max(low, threshold), high, cumulative, next);
         dayValues[`structural${rate}`] += fixed;
         dayValues[`extra${rate}`] += extra;
         structural += fixed;
@@ -410,16 +417,16 @@ function calculateOvertime({ days, absences, shifts, weeks, rules, contractMinut
         weightedExtra += extra * rate / 100;
       }
       if (isPartTime && !reachesFullTime) {
-        const low = between(target, complementEnd, cumulative, next);
-        const high = between(complementEnd, Infinity, cumulative, next);
+        const low = withinBand(target, complementEnd, cumulative, next);
+        const high = withinBand(complementEnd, Infinity, cumulative, next);
         dayValues[`complement${rule.complementFirstRate}`] += low;
         dayValues[`complement${rule.complementLastRate}`] += high;
         exceptional += low + high;
         weightedExtra += (low * rule.complementFirstRate + high * rule.complementLastRate) / 100;
       }
       const normalThreshold = isPartTime ? target : threshold;
-      dayValues.normalHours = Math.max(0, between(normalThreshold, Infinity, excludedCumulative, nextExcluded) -
-        between(normalThreshold, Infinity, cumulative, next));
+      dayValues.normalHours = Math.max(0, withinBand(normalThreshold, Infinity, excludedCumulative, nextExcluded) -
+        withinBand(normalThreshold, Infinity, cumulative, next));
       dayValues.structural = structural;
       dayValues.exceptional = exceptional;
       dayValues.premiums = structural + exceptional;
@@ -459,4 +466,69 @@ function verifiedNightMinutes(day, settledShiftIds) {
   return amounts.includes(null) ? null : amounts.reduce((sum, amount) => sum + amount, 0);
 }
 
-module.exports = { validateOvertimeRules, overtimeColumns, calculateOvertime, paidLeaveCredits, verifiedNightMinutes };
+const sumKnown = (amounts) => amounts.length && amounts.every(Number.isFinite)
+  ? amounts.reduce((sum, amount) => sum + amount, 0) : null;
+const rounded = (amount) => amount === null ? null : Math.round(amount * 100) / 100;
+
+function calculateExtraWork(engagements, weekData, rules, shifts, { from, to, asOf, isHoliday, registerDays }) {
+  if (!engagements.length) return [];
+  const linkedShifts = new Map(registerDays.flatMap(({ sessions }) =>
+    sessions.filter(({ shiftId }) => shiftId).map(({ id, shiftId }) => [id, shiftId])));
+  const vacations = engagements.map(({ date, values }) => ({ date, ...values, slices: [], uncertain: false }));
+  for (const week of weekData) {
+    const relevant = vacations.filter(({ date, end }) => date <= week.to && end >= week.from);
+    if (!relevant.length) continue;
+    const rule = rules.find(({ date }) => date <= week.from)?.values;
+    const bands = rule?.enabled ? overtimeBands(rule) : [];
+    const items = week.days.flatMap(({ date, items }) => items.map((item) => {
+      const start = shifts.get(linkedShifts.get(item.id) || item.id)?.start || item.clockInAt || item.timings.startAt;
+      const local = DateTime.fromMillis(+new Date(start), { zone: ZONE });
+      const candidates = relevant.filter((entry) => entry.date <= local.toISODate() && entry.end >= date);
+      const timed = candidates.filter((entry) => entry.date === local.toISODate() && entry.startTime === local.toFormat("HH:mm"));
+      const matching = timed.length ? timed : candidates.filter((entry) => !entry.startTime);
+      return { item, date, candidates, vacation: matching.length === 1 ? matching[0] : null };
+    })).sort((a, b) => +new Date(a.item.timings.startAt) - +new Date(b.item.timings.startAt));
+    const complete = !week.needsValidation && !week.payrollOverlap && !week.annualWeek && !week.dayForfaitWeek;
+    const overtimeKnown = complete && week.to < asOf && bands.length > 0 &&
+      items.every(({ vacation }) => vacation?.hcr && vacation.date >= "2007-04-01");
+    let cumulative = 0;
+    for (const { item, date, vacation, candidates } of items) {
+      if (!vacation) {
+        for (const candidate of candidates) candidate.uncertain = true;
+        continue;
+      }
+      const worked = item.timings.effectiveWorkedMinutes ?? item.timings.workedMinutes;
+      const next = cumulative + worked;
+      const overtimeBands = overtimeKnown ? bands.flatMap(([low, high, rate]) => {
+        const duration = withinBand(low, high, cumulative, next);
+        return duration ? [{ duration, rate }] : [];
+      }) : null;
+      cumulative = next;
+      if (date < from || date > to || date > asOf) continue;
+      const day = DateTime.fromISO(date, { zone: ZONE });
+      const night = rule?.nightStart || vacation.hcr
+        ? premiumMinutesByWindow(item, nightWindows(day, rule?.nightStart || "22:00", rule?.nightEnd || "07:00"), false) : null;
+      const holiday = isHoliday(date) ? worked : 0;
+      const sunday = day.weekday === 7 ? worked : 0;
+      const amount = (duration, rate) => duration === 0 || rate === 0 ? 0
+        : duration != null && rate != null && vacation.hourlyRate != null ? duration / 60 * vacation.hourlyRate * rate / 100 : null;
+      if (!complete) vacation.uncertain = true;
+      vacation.slices.push({ worked, night, holiday, sunday, mayDay: date.endsWith("-05-01") ? worked : 0,
+        overtime: overtimeBands && overtimeBands.reduce((sum, band) => sum + band.duration, 0),
+        overtimeAmount: overtimeBands && sumKnown([0, ...overtimeBands.map(({ duration, rate }) => amount(duration, rate))]),
+        nightAmount: amount(night, rule?.nightRate),
+        sundayAmount: amount(sunday, holiday && rule?.countHolidays ? 0 : rule?.sundayRate),
+        holidayAmount: date.endsWith("-05-01") && worked > 0 ? null : amount(holiday, rule?.holidayRate),
+      });
+    }
+  }
+  return vacations.filter(({ date, end }) => date <= to && end >= from).map(({ slices, uncertain, ...vacation }) => {
+    const fields = ["worked", "night", "sunday", "holiday", "mayDay", "overtime",
+      "overtimeAmount", "nightAmount", "sundayAmount", "holidayAmount"];
+    const derived = Object.fromEntries(fields.map((key) => [key, uncertain ? null : rounded(sumKnown(slices.map((slice) => slice[key])))]));
+    return { ...vacation, ...derived, mayDayIndemnity: derived.mayDay === 0 ? 0
+      : derived.mayDay > 0 ? vacation.mayDaySalary ?? null : null };
+  });
+}
+
+module.exports = { validateOvertimeRules, overtimeColumns, calculateOvertime, paidLeaveCredits, verifiedNightMinutes, calculateExtraWork };

@@ -157,22 +157,24 @@ test("employee attachment lifecycle on a dedicated loopback MongoDB replica set"
     },
   }));
 
-  await t.test("editing identity, post, contract and rights preserves private data in all restaurant profiles", async () => {
+  await t.test("administrative edits preserve private data and contract changes require qualification", async () => {
     const f = await fixture(2);
     assert.equal((await f.add()).code, 201);
     assert.equal((await f.add(1)).code, 201);
     const before = await f.read();
-    const result = await f.request("patch", employeePath, 0, {
+    const rejected = await f.request("patch", employeePath, 0, {
       firstname: "Camille", post: "Salle", contractType: "CDD", contractualValue: 28,
       contractualUnit: "week", options: { reservations: true },
     });
+    assert.equal(rejected.code, 409);
+    assert.deepEqual(await f.read(), before);
+    const result = await f.request("patch", employeePath, 0, { firstname: "Camille", options: { reservations: true } });
     assert.equal(result.code, 200);
     assert.equal(JSON.stringify(result.body).includes("planningFiles"), false);
     const updated = await f.read();
     const [first, second] = updated.restaurantProfiles;
-    assert.equal(first.snapshot.post, "Salle");
-    assert.equal(first.employment.contractType, "CDD");
-    assert.equal(first.employment.contractualValue, 28);
+    assert.equal(first.snapshot.post, before.restaurantProfiles[0].snapshot.post);
+    assert.deepEqual(first.employment, before.restaurantProfiles[0].employment);
     assert.equal(first.options.reservations, true);
     assert.equal(first.options.employees, true);
     assert.equal(second.snapshot.firstname, "Camille");
@@ -297,10 +299,10 @@ test("employee attachment lifecycle on a dedicated loopback MongoDB replica set"
       $pull: { restaurantProfiles: { restaurant: f.restaurantIds[0] } },
       $unset: { __v: "" },
     });
-    assert.equal((await f.request("patch", employeePath, 0, { firstname: "Camille", post: "Salle" })).code, 200);
+    assert.equal((await f.request("patch", employeePath, 0, { firstname: "Camille" })).code, 200);
     const profiles = (await f.read()).restaurantProfiles;
     assert.deepEqual(profiles[0].planningFiles, otherProfile.planningFiles);
-    assert.equal(profiles[1].snapshot.post, "Salle");
+    assert.equal(profiles[1].snapshot.firstname, "Camille");
 
     const legacy = await fixture();
     const current = st.mock.method(cloudinary.uploader, "destroy", async () => ({ result: "ok" }));

@@ -1,5 +1,5 @@
 const versionedCollectiveKinds = ["hoursRules", "absenceRules", "leaveRules"];
-const optionalOvertimeFields = ["plannedPause", "employerChargesPercent", "guaranteedHolidays"];
+const optionalOvertimeFields = ["plannedPause", "employerChargesPercent", "guaranteedHolidays", "holidayCalendar"];
 
 function ruleVersions(inputs, kind) {
   return inputs.filter((item) => item.kind === kind).sort((first, second) => second.date.localeCompare(first.date));
