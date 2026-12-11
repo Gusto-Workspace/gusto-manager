@@ -28,7 +28,7 @@ const { previewEmployeeErasure, eraseArchivedEmployee } = require("../services/e
 const TimeClockSession = require("../models/time-clock-session.model");
 const { clockPinWriteProblem, provisionInitialClockPin, withClockPinTransaction, workforceHistoryRoster } = require("../services/employees/time-clock-pin.service");
 const { clockTransaction, lockClockEmployees, timeClockConflict } = require("../services/employees/time-clock-write.service");
-const { getEmployeeDisplay, isValidDateKey } = require("../services/employees/time-clock.service");
+const { getEmployeeDisplay, isValidDateKey, toLocalDateKey } = require("../services/employees/time-clock.service");
 const PersonnelReportInput = require("../models/personnel-report-input.model");
 const RestaurantModel = require("../models/restaurant.model");
 const OwnerModel = require("../models/owner.model");
@@ -1619,6 +1619,18 @@ router.patch(
       if (!profile || !employeeWorksInRestaurant(employee, restaurantId)) {
         return res.status(409).json({ message: "Le rattachement du salarié a changé." });
       }
+      const employment = profile.employment || {};
+      const currentStart = profile.snapshot?.dateOnPost === undefined ? employee.dateOnPost : profile.snapshot.dateOnPost;
+      if (!employeeIsAccountant && (
+        (post !== undefined && String(post).trim() !== String(profile.snapshot?.post ?? employee.post ?? "")) ||
+        (dateOnPost !== undefined && (dateOnPost ? toLocalDateKey(new Date(dateOnPost)) : null) !==
+          (currentStart ? toLocalDateKey(currentStart) : null)) ||
+        (contractType !== undefined && normalizeContractType(contractType) !== (employment.contractType || "")) ||
+        (contractualValue !== undefined && normalizeContractualValue(contractualValue) !== (employment.contractualValue || 0)) ||
+        (contractualUnit !== undefined && normalizeContractualUnit(contractualUnit) !== (employment.contractualUnit || ""))
+      )) {
+        return res.status(409).json({ message: "Qualifiez la modification du contrat depuis la fiche du salarié." });
+      }
 
       // Photo globale
       if (req.file) {
@@ -1648,8 +1660,7 @@ router.patch(
       }
 
       const scopedChanges = employeeIsAccountant ? { phone } : {
-        phone, secuNumber, address, emergencyContact, post,
-        dateOnPost: dateOnPost === undefined ? undefined : dateOnPost ? new Date(dateOnPost) : null,
+        phone, secuNumber, address, emergencyContact,
       };
       for (const [key, value] of Object.entries(scopedChanges)) {
         if (value === undefined) continue;
@@ -1692,19 +1703,6 @@ router.patch(
         setEmployeeProfileOptions(profile, {});
       }
 
-      if (!employeeIsAccountant && contractType !== undefined) {
-        profile.employment.contractType = normalizeContractType(contractType);
-      }
-
-      if (!employeeIsAccountant && contractualValue !== undefined) {
-        profile.employment.contractualValue =
-          normalizeContractualValue(contractualValue);
-      }
-
-      if (!employeeIsAccountant && contractualUnit !== undefined) {
-        profile.employment.contractualUnit =
-          normalizeContractualUnit(contractualUnit);
-      }
       if (!employeeIsAccountant && payrollCode !== undefined) {
         profile.employment.payrollCode = payrollCode.trim();
       }

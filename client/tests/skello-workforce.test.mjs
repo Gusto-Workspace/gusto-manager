@@ -80,6 +80,10 @@ test("les deux bases hebdomadaires et les indisponibilités sont présentées s�
   assert.equal(formatReportWeekSlice("2026-12-28", "2027-01-03"), "Du 28 décembre au 3 janvier");
   assert.equal(formatReportWeekSlice("2026-11-30", "2026-11-30"), "Le 30 novembre");
   assert.equal(weeklyReportPresentation({}, { source: "validated", needsValidation: true }).reason, "Pointages manquants ou à valider");
+  assert.equal(weeklyReportPresentation({}, { source: "planning", missingContractVolume: true }).reason,
+    "Volume hebdomadaire du contrat à renseigner");
+  assert.equal(weeklyReportPresentation({}, { source: "planning", monthlyContractVolume: true }).reason,
+    "Le volume est déclaré au mois. Le calcul hebdomadaire est indisponible.");
   assert.equal(weeklyReportPresentation({ retainedWeek: 0, breakdown: { source: "planning", worked: 0, credited: 0 } }).usedForBands, 0);
 });
 

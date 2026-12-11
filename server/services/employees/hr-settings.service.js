@@ -14,7 +14,7 @@ const { HrConfigurationError, kinds } = require("./hr-configuration-format.servi
 const { validInputDate, validateValues, withStoredMealAmount } = require("./personnel-report-pay.service");
 const { currentHrModel } = require("./hr-convention-model.service");
 const { getRangeBounds, toLocalDateKey } = require("./time-clock.service");
-const { defaultClockRules } = require("./time-clock-payroll.service");
+const { defaultClockRules, buildPayrollOverlapQuery } = require("./time-clock-payroll.service");
 const { optionalOvertimeFields, overtimePlanningField } = require("./personnel-report-rule-dates.service");
 
 const zone = "Europe/Paris";
@@ -83,25 +83,29 @@ async function getHrSettings({ restaurantId, ownerId }) {
   return publicState(restaurant, await readState(restaurant), toLocalDateKey(new Date()));
 }
 
-async function inspectPast(restaurantId, from, to, session) {
+async function inspectPast(restaurantId, from, to, session, member) {
   if (from > to) return "clear";
   const bounds = getRangeBounds(from, to);
   const day = { $gte: from, $lte: to };
   const interval = { start: { $lt: bounds.endExclusive }, end: { $gt: bounds.start } };
-  const time = { clockInAt: { $lt: bounds.endExclusive }, clockOutAt: { $gt: bounds.start } };
-  const clocks = await Clock.find({ restaurant: restaurantId, ...time })
+  const person = member ? { employee: member.employee } : {};
+  const profile = member ? { _id: member.profile } : {};
+  const clocks = await Clock.find({ restaurant: restaurantId, ...person, ...buildPayrollOverlapQuery(from, to) })
     .select("payroll reviews.type").session(session).lean();
   if (clocks.some((clock) => clock.payroll || clock.reviews?.at(-1)?.type === "validated") ||
-      await Attendance.exists({ restaurant: restaurantId, shiftDate: day, validated: true }).session(session) ||
+      await Attendance.exists({ restaurant: restaurantId, ...person, shiftDate: day, validated: true }).session(session) ||
       await PlanningDay.exists({ restaurant: restaurantId, date: day, lockedAt: { $ne: null } }).session(session) ||
-      await SkelloImport.exists({ restaurant: restaurantId, status: "complete", from: { $lte: to }, to: { $gte: from } }).session(session) ||
-      await Input.exists({ restaurant: restaurantId, kind: { $in: ["leave", "hoursEntry", "historicalWork", "meals"] }, date: day }).session(session) ||
-      await Employee.exists({ restaurantProfiles: { $elemMatch: { restaurant: restaurantId, shifts: { $elemMatch: {
+      (!member && await SkelloImport.exists({ restaurant: restaurantId, status: "complete", from: { $lte: to }, to: { $gte: from } }).session(session)) ||
+      await Input.exists({ restaurant: restaurantId, ...person,
+        kind: { $in: ["leave", "hoursEntry", "historicalWork", "meals", ...(member ? ["restEntry", "holidayRight", "dayEntry"] : [])] }, date: day }).session(session) ||
+      (member && await Input.exists({ restaurant: restaurantId, ...person, kind: "historicalWork",
+        "values.period.from": { $lte: to }, "values.period.to": { $gte: from } }).session(session)) ||
+      await Employee.exists({ restaurantProfiles: { $elemMatch: { restaurant: restaurantId, ...profile, shifts: { $elemMatch: {
         ...interval, $or: [{ mealsTaken: { $type: "number" } }, { mealWindows: { $type: "array" } }],
       } } } } }).session(session)) {
     return "protected";
   }
-  if (clocks.length || await Employee.exists({ restaurantProfiles: { $elemMatch: { restaurant: restaurantId,
+  if (clocks.length || await Employee.exists({ restaurantProfiles: { $elemMatch: { restaurant: restaurantId, ...profile,
     $or: [{ shifts: { $elemMatch: interval } }, { leaveRequests: { $elemMatch: { ...interval, status: "approved" } } }],
   } } }).session(session)) return "open";
   return "clear";
@@ -236,4 +240,4 @@ async function saveHrSettings({ restaurantId, ownerId, revision, updates, confir
   });
 }
 
-module.exports = { getHrSettings, saveHrSettings };
+module.exports = { getHrSettings, saveHrSettings, inspectPast };

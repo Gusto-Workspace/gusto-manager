@@ -2,13 +2,21 @@ import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { Pencil } from "lucide-react";
 import { useTranslation } from "next-i18next";
+import { parisPlanningDateKey } from "./planning-grid.utils.mjs";
 
-export const contractTypes = ["CDI", "CDD", "Extra", "Intérim", "Alternance", "Stage"];
+export const contractTypes = ["CDI", "CDD", "CDD saisonnier", "Extra", "Intérim", "Alternance", "Stage"];
 export const contractUnits = { week: "h / semaine", month: "h / mois" };
 
 const input = "min-h-10 w-full rounded-lg border border-darkBlue/20 bg-white px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue";
 
-export default function DataEmployeesComponent({ section, employee, profile, onSave, children, currentContract }) {
+export function EmployeeEditButton({ onClick, disabled }) {
+  return <button type="button" onClick={onClick} disabled={disabled}
+    className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-darkBlue/15 bg-white px-3 text-sm font-semibold hover:bg-lightGrey disabled:opacity-50">
+    <Pencil size={15} aria-hidden="true" /> Modifier
+  </button>;
+}
+
+export default function DataEmployeesComponent({ section, employee, profile, onSave, onEdit, editDisabled, currentContract, history }) {
   const { t } = useTranslation("employees");
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
@@ -24,7 +32,7 @@ export default function DataEmployeesComponent({ section, employee, profile, onS
 
   const fields = isEmployment ? [
     { key: "post", label: t("labels.post"), value: value("post"), required: true },
-    { key: "dateOnPost", label: "Date de début du contrat dans ce restaurant", value: date ? String(date).slice(0, 10) : "", type: "date" },
+    { key: "dateOnPost", label: "Date de début du contrat dans ce restaurant", value: date ? parisPlanningDateKey(new Date(date)) : "", type: "date" },
     { key: "contractType", label: "Type de contrat", value: employment.contractType ?? "", options: contractTypes },
     { key: "payrollCode", label: "Matricule dans le logiciel de paie", value: employment.payrollCode ?? "", maxLength: 64 },
     { key: "contractualValue", label: "Heures au contrat", value: employment.contractualUnit || employment.contractualValue ? employment.contractualValue ?? "" : "", type: "number" },
@@ -42,15 +50,13 @@ export default function DataEmployeesComponent({ section, employee, profile, onS
       { key: "emergencyContact", label: t("labels.emergencyContact"), value: value("emergencyContact") },
     ] : []),
   ];
-  const datedKeys = ["dateOnPost", "contractType", "contractualValue", "contractualUnit"];
-  const editableFields = currentContract ? fields.filter(({ key }) => !datedKeys.includes(key)) : fields;
   const visibleFields = currentContract ? fields.map((field) => ({ ...field, value: ({
-    dateOnPost: currentContract.date ?? "", contractType: currentContract.type ?? "",
-    contractualValue: currentContract.weeklyHours ?? "",
+    post: currentContract.post ?? "", dateOnPost: currentContract.start ?? "", contractType: currentContract.contractType ?? "",
+    contractualValue: (currentContract.hourlyBasis === "month" ? currentContract.monthlyHours : currentContract.weeklyHours) ?? "",
   })[field.key] ?? field.value })) : fields;
 
   function startEditing() {
-    reset(Object.fromEntries(editableFields.map((field) => [field.key, String(field.value)])));
+    reset(Object.fromEntries(fields.map((field) => [field.key, String(field.value)])));
     setError("");
     setEditing(true);
   }
@@ -58,7 +64,7 @@ export default function DataEmployeesComponent({ section, employee, profile, onS
   async function save(values) {
     setError("");
     try {
-      const changed = Object.fromEntries(editableFields.filter(({ key }) => dirtyFields[key]).map(({ key }) => [key, values[key]]));
+      const changed = Object.fromEntries(fields.filter(({ key }) => dirtyFields[key]).map(({ key }) => [key, values[key]]));
       await onSave(changed);
       setEditing(false);
     } catch (failure) {
@@ -69,7 +75,7 @@ export default function DataEmployeesComponent({ section, employee, profile, onS
   function display(field) {
     if (field.value === "") return "—";
     if (field.type === "date") return new Date(`${field.value}T12:00:00Z`).toLocaleDateString("fr-FR");
-    if (field.key === "contractualValue") return `${field.value} ${currentContract ? contractUnits.week : contractUnits[employment.contractualUnit] || employment.contractualUnit || "h"}`;
+    if (field.key === "contractualValue") return `${field.value} ${contractUnits[currentContract?.hourlyBasis || employment.contractualUnit] || contractUnits.week}`;
     return field.value;
   }
 
@@ -102,19 +108,12 @@ export default function DataEmployeesComponent({ section, employee, profile, onS
     <section className="overflow-hidden rounded-xl border border-darkBlue/10 bg-white">
       <header className="flex min-h-16 flex-wrap items-center justify-between gap-3 border-b border-darkBlue/10 px-4 py-3 midTablet:px-5">
         <h2 className="flex min-h-10 items-center text-lg font-semibold">{title}</h2>
-        {!editing && <button type="button" onClick={startEditing} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-darkBlue/15 px-3 text-sm font-semibold hover:bg-lightGrey">
-          <Pencil size={15} aria-hidden="true" /> Modifier
-        </button>}
+        {!editing && <EmployeeEditButton onClick={onEdit || startEditing} disabled={editDisabled} />}
       </header>
       {editing ? (
         <form onSubmit={handleSubmit(save)} noValidate className="grid gap-4 p-4 midTablet:p-5">
           <div className="grid gap-4 midTablet:grid-cols-2">
-            {isEmployment && !currentContract ? <>
-              {editableFields.slice(0, 4).map(renderField)}
-              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] gap-2">
-                {editableFields.slice(4).map(renderField)}
-              </div>
-            </> : editableFields.map(renderField)}
+            {fields.map(renderField)}
           </div>
           {error && <p role="alert" className="text-sm text-red">{error}</p>}
           <div className="flex flex-wrap justify-end gap-2">
@@ -142,7 +141,7 @@ export default function DataEmployeesComponent({ section, employee, profile, onS
           ))}
         </dl>
       )}
-      {!editing && children}
+      {!editing && history}
     </section>
   );
 }

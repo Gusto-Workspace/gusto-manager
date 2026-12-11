@@ -422,7 +422,13 @@ function getEasterDate(year) {
   return new Date(year, month - 1, day, 12, 0, 0, 0);
 }
 
-function isFrenchPublicHoliday(value) {
+const localHolidayDates = Object.freeze({
+  guadeloupe: "05-27", guyane: "06-10", martinique: "05-22", mayotte: "04-27",
+  reunion: "12-20", saintBarthelemy: "10-09", saintMartin: "05-28",
+});
+const holidayCalendars = Object.freeze(["france", "alsaceMoselle", "alsaceMoselleGoodFriday", ...Object.keys(localHolidayDates)]);
+
+function isFrenchPublicHoliday(value, calendar = "france") {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return false;
 
@@ -430,11 +436,15 @@ function isFrenchPublicHoliday(value) {
   const month = date.getMonth();
   const day = date.getDate();
   const easter = getEasterDate(year);
+  const local = localHolidayDates[calendar];
+  if (local && month + 1 === Number(local.slice(0, 2)) && day === Number(local.slice(3))) return true;
+  if (["alsaceMoselle", "alsaceMoselleGoodFriday"].includes(calendar) && month === 11 && day === 26) return true;
 
   const movable = [
     addDays(easter, 1),
     addDays(easter, 39),
     addDays(easter, 50),
+    ...(calendar === "alsaceMoselleGoodFriday" ? [addDays(easter, -2)] : []),
   ];
 
   if (
@@ -1852,4 +1862,5 @@ module.exports = {
   columnNumberToLetters,
   escapeXml,
   isFrenchPublicHoliday,
+  holidayCalendars,
 };

@@ -78,8 +78,9 @@ function absenceFractionsByDay(absences, rules, isHoliday, from, to, contractDay
       entries.set(date, entry);
     }
   }
-  for (const entry of entries.values()) {
-    for (const [type, parts] of entry) entry.set(type, absenceDayFraction(parts, contractDayMinutes));
+  for (const [date, entry] of entries) {
+    const minutes = typeof contractDayMinutes === "function" ? contractDayMinutes(date) : contractDayMinutes;
+    for (const [type, parts] of entry) entry.set(type, absenceDayFraction(parts, minutes));
   }
   return entries;
 }
@@ -99,7 +100,7 @@ function rollBuckets(bucket, preserveCarry) {
 }
 
 function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values: rules }] : [], snapshots, contractStart, contractEnd, reportEnd, asOf, absences, shifts,
-  validatedWorkDays = [], contractMinutes, isHoliday, isExcludedContractDate = () => false }) {
+  validatedWorkDays = [], contractMinutes, contractMinutesAt = () => contractMinutes, isHoliday, isExcludedContractDate = () => false }) {
   const reportDate = civil(reportEnd);
   const cutoff = contractEnd && contractEnd < reportEnd ? civil(contractEnd) : reportDate;
   const accruedUntil = cutoff.toISODate() > asOf ? civil(asOf) : cutoff;
@@ -163,7 +164,7 @@ function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values:
     const eligibleDates = [];
     const monthEnd = month.endOf("month").startOf("day");
     const absenceDays = absenceFractionsByDay(absences, rules, isHoliday, from > month ? from : month,
-      cutoff < monthEnd ? cutoff : monthEnd, contractMinutes / daysPerWeek);
+      cutoff < monthEnd ? cutoff : monthEnd, (date) => contractMinutesAt(date) / daysPerWeek);
     let monthDays = 0;
     for (let day = month; day <= monthEnd; day = day.plus({ days: 1 })) {
       if (isExcludedDay(day, rules, isHoliday)) continue;

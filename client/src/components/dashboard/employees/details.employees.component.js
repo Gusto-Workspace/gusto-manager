@@ -8,11 +8,13 @@ import CatalogHeaderDashboardComponent from "../_shared/catalog-header.dashboard
 import ModaleEmployeesComponent from "./modale.employees.component";
 import DocumentsEmployeeComponent from "./documents.employees.component";
 import AccessRightsEmployeesComponent from "./access-rights.employees.component";
-import DataEmployeesComponent from "./data.employees.component";
+import DataEmployeesComponent, { EmployeeEditButton } from "./data.employees.component";
+import EmployeeContractDialog from "./employee-contract.employees.component";
 import EmployeePin from "./employee-pin.employees.component";
 import EmployeeAccountActivation from "./account-activation.employees.component";
 import PersonnelReportInputDialog, { personnelReportInputsUrl } from "./personnel-report-input.employees.component";
 import { formatReportValue } from "./personnel-report.utils.mjs";
+import { parisPlanningDateKey } from "./planning-grid.utils.mjs";
 import { applyRosterResponse, directoryPath, employeeDirectoryEntry, employeeProfile } from "./employee-directory.utils.mjs";
 import { buildEmployeeDocumentsForm, documentLimit, documentSizeLimit } from "../_shared/employee-documents.utils.mjs";
 
@@ -27,6 +29,7 @@ const action = "inline-flex min-h-10 items-center gap-2 rounded-lg border border
 
 function EmployeePayroll({ restaurantId, employeeId, employeeName, employee, profile, onSave }) {
   const [dialog, setDialog] = useState(null);
+  const [contractDialog, setContractDialog] = useState(null);
   const [summary, setSummary] = useState(null);
   const [error, setError] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -49,14 +52,21 @@ function EmployeePayroll({ restaurantId, employeeId, employeeName, employee, pro
     setDialog({ kind, date });
   }
 
-  const { balances = [], remuneration = {}, history = [], regimes = {}, currentContract } = summary || {};
+  const { balances = [], remuneration = {}, history = [], regimes = {}, contractEdit, currentContract, leaveStatus, annualClosingAvailable } = summary || {};
+  const rawStart = profile?.snapshot?.dateOnPost === undefined ? employee.dateOnPost : profile.snapshot.dateOnPost;
+  const legacyStart = contractEdit ? contractEdit.legacy.start : rawStart ? parisPlanningDateKey(new Date(rawStart)) : null;
   const showExtra = /^extra$/i.test(profile?.employment?.contractType || "") || regimes.extra;
+  const seasonal = contractEdit?.legacy.contractType === "CDD saisonnier" ||
+    history.some(({ values }) => values.contractType === "CDD saisonnier");
+  const partTime = (contractEdit?.current?.weeklyHours > 0 && contractEdit.current.weeklyHours < 35) ||
+    (contractEdit?.current?.monthlyHours > 0 && contractEdit.current.monthlyHours < 151.67);
   const operations = [
     ["leave", "Reprendre les soldes de congés"],
-    ...(regimes.hours ? [["hoursEntry", "Ajuster les heures ou les récupérations"]] : []),
+    ...(regimes.hours || annualClosingAvailable ? [["hoursEntry", "Ajuster les heures ou les récupérations"]] : []),
     ["restEntry", "Reprendre ou ajuster un droit individuel"],
     ["holidayRight", "Qualifier ou régulariser un jour férié garanti"],
-    ["restRule", regimes.restRule ? "Modifier la règle de RTT ou de repos de nuit" : "Activer les RTT ou le repos de nuit"],
+    ["restRule", seasonal ? "Reprendre l’ancienneté saisonnière ou régler les repos"
+      : regimes.restRule ? "Modifier la règle de RTT ou de repos de nuit" : "Activer les RTT ou le repos de nuit"],
     ...(regimes.pastDayForfait && !regimes.dayForfait ? [["dayEntry", "Corriger une journée d’un ancien forfait"]] : []),
     ...(!showExtra || regimes.annual || regimes.dayForfait ? [
       ["annual", regimes.annual ? "Modifier le suivi annuel des heures" : "Activer l’annualisation"],
@@ -65,34 +75,18 @@ function EmployeePayroll({ restaurantId, employeeId, employeeName, employee, pro
   ];
   const amounts = [["Taux horaire brut", remuneration.hourlyRate, "€/h"],
     ["Salaire mensuel brut", remuneration.grossSalary, "€"], ["Volume contractuel mensualisé", remuneration.monthlyHours, "h"]];
-  const balanceValue = (value, unit) => value === null ? "À renseigner" :
+  const balanceValue = (value, unit) => value === null ? "Indisponible" :
     unit === "days" ? `${formatReportValue(value, "number")} j` : formatReportValue(value, unit);
 
-  return (
-    <DataEmployeesComponent section="employment" employee={employee} profile={profile} onSave={async (changes) => {
-      await onSave(changes);
-      setRevision((value) => value + 1);
-    }} currentContract={currentContract}>
-    <div className="divide-y divide-darkBlue/10 border-t border-darkBlue/10">
-      {error && <div role="alert" className="px-4 py-2 text-sm text-red">Les données RH de la fiche sont momentanément indisponibles.
-        <button type="button" className="ml-2 underline" onClick={() => setRevision((value) => value + 1)}>Réessayer</button></div>}
-      <section className="grid gap-3 p-4 midTablet:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-semibold">Rémunération</h3>
-          {(!currentContract || currentContract.date) && <button type="button" className="text-sm font-semibold text-blue underline"
-            onClick={() => currentContract ? open("contractPeriod", currentContract.date) : open("contract")}>
-            {currentContract ? "Modifier le contrat en cours" : "Modifier les données de paie"}
-          </button>}
-        </div>
-        <dl className="grid gap-2 text-sm midTablet:grid-cols-3">
-          {amounts.map(([label, value, unit]) => <div key={label}>
-            <dt className="text-darkBlue/70">{label}</dt>
-            <dd className="font-medium">{value == null ? "—" : `${formatReportValue(value, "number")} ${unit}`}</dd>
-          </div>)}
-        </dl>
-        <details className="text-sm">
+  const contractHistory = <details className="px-4 pb-4 text-sm midTablet:px-5">
           <summary className="cursor-pointer font-semibold">Historique des contrats et avenants</summary>
           <ul className="mt-3 divide-y divide-darkBlue/10">
+            {legacyStart && !history.some(({ kind, date }) => kind === "contractPeriod" && date === contractEdit?.legacy.start) &&
+              <li className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <span>{formatReportValue(String(legacyStart).slice(0, 10), "date")} · {profile?.employment?.contractType || "Contrat"} · Contrat enregistré dans la fiche</span>
+                {contractEdit && <button type="button" className="text-blue underline" onClick={() => setContractDialog({ title: "Contrat enregistré dans la fiche",
+                  selected: { kind: "legacy", date: contractEdit.legacy.start, values: contractEdit.legacy } })}>Modifier</button>}
+              </li>}
             {history.map(({ kind, date, values }) => <li key={`${kind}:${date}`} className="flex flex-wrap items-center justify-between gap-2 py-2">
               <span>{[formatReportValue(date, "date"), (values.end || values.until) && `au ${formatReportValue(values.end || values.until, "date")}`,
                 kind === "amendment" ? values.label || "Avenant" : values.contractType,
@@ -100,26 +94,49 @@ function EmployeePayroll({ restaurantId, employeeId, employeeName, employee, pro
                 values.hourlyRate != null && `${formatReportValue(values.hourlyRate, "number")} €/h`,
                 values.grossSalary != null && `${formatReportValue(values.grossSalary, "number")} €/mois`]
                 .filter(Boolean).join(" · ")}</span>
-              <button type="button" className="text-blue underline" onClick={() => open(kind, date)}
-                aria-label={`Modifier ${kind === "amendment" ? "l’avenant" : "le contrat"} du ${formatReportValue(date, "date")}`}>Modifier</button>
+              {contractEdit && <button type="button" className="text-blue underline" onClick={() => setContractDialog({
+                title: kind === "amendment" ? "Avenant au contrat" : "Contrat", selected: { kind, date, values } })}
+                aria-label={`Modifier ${kind === "amendment" ? "l’avenant" : "le contrat"} du ${formatReportValue(date, "date")}`}>Modifier</button>}
             </li>)}
           </ul>
-          {summary && !history.length && <p className="my-2 text-darkBlue/70">Aucun contrat daté ni avenant enregistré.</p>}
-          <div className="mt-2 flex flex-wrap gap-2">
-            <button type="button" className={action} onClick={() => open("contractPeriod")}>Ajouter un contrat</button>
-            <button type="button" className={action} onClick={() => open("amendment")}>Ajouter un avenant</button>
-          </div>
-        </details>
+          {summary && !history.length && !legacyStart && <p className="my-2 text-darkBlue/70">Aucun contrat daté ni avenant enregistré.</p>}
+        </details>;
+  const leaveExplanation = {
+    unconfigured: "Calcul automatique des congés désactivé.",
+    needsOpening: "Les droits acquis avant l’activation du compteur sont inconnus. Reprenez le solde de départ une seule fois.",
+    missingContract: "La date de début du contrat est requise pour calculer le solde.",
+    unknownDuration: "Le solde dépend d’une durée d’absence manquante.",
+    outside: "Cette date est hors de la période couverte par le compteur.",
+    recorded: "Solde repris de l’historique.",
+    skello: "Solde repris de l’export Skello.",
+  }[leaveStatus];
+  return (
+    <div className="grid gap-4">
+      <DataEmployeesComponent section="employment" employee={employee} profile={profile}
+        onEdit={() => setContractDialog({ title: "Emploi et contrat" })} editDisabled={!contractEdit}
+        currentContract={contractEdit?.current || (currentContract ? {} : null)} history={contractHistory} />
+      {error && <div role="alert" className="px-4 py-2 text-sm text-red">Les données RH de la fiche sont momentanément indisponibles.
+        <button type="button" className="ml-2 underline" onClick={() => setRevision((value) => value + 1)}>Réessayer</button></div>}
+      <section className="overflow-hidden rounded-xl border border-darkBlue/10 bg-white">
+        <header className="flex min-h-16 flex-wrap items-center justify-between gap-3 border-b border-darkBlue/10 px-4 py-3 midTablet:px-5">
+          <h2 className="text-lg font-semibold">Rémunération</h2>
+          <EmployeeEditButton disabled={!contractEdit} onClick={() => setContractDialog({ title: "Rémunération" })} />
+        </header>
+        <dl className="grid gap-2 p-4 text-sm midTablet:grid-cols-3 midTablet:p-5">
+          {amounts.map(([label, value, unit]) => <div key={label}><dt className="text-darkBlue/70">{label}</dt>
+            <dd className="font-medium">{value == null ? "—" : `${formatReportValue(value, "number")} ${unit}`}</dd></div>)}
+        </dl>
         {showExtra && <button type="button" className={`${action} justify-self-start`} onClick={() => open("extraEngagement")}>Gérer les vacations</button>}
       </section>
-      <section className="grid gap-3 p-4 midTablet:p-5">
-        <h3 className="font-semibold">Compteurs et droits</h3>
+      <section className="grid gap-3 rounded-xl border border-darkBlue/10 bg-white p-4 midTablet:p-5">
+        <h2 className="text-lg font-semibold">Compteurs et droits</h2>
         <dl className="grid gap-2 text-sm midTablet:grid-cols-3">
           {balances.map(({ key, label, value, unit }) => <div key={key}>
             <dt className="text-darkBlue/70">{label}</dt>
             <dd className="font-medium">{balanceValue(value, unit)}</dd>
           </div>)}
         </dl>
+        {leaveExplanation && <p className="text-sm text-darkBlue/70">{leaveExplanation} {leaveStatus === "needsOpening" && <button type="button" className="font-semibold text-blue underline" onClick={() => open("leave")}>Renseigner le solde initial</button>}</p>}
         {regimes.dayForfait && <button type="button" className={`${action} justify-self-start`} onClick={() => open("dayEntry")}>Déclarer une journée ou demi-journée</button>}
         <details className="text-sm">
           <summary className="cursor-pointer font-semibold">Gérer les compteurs et régimes</summary>
@@ -140,9 +157,21 @@ function EmployeePayroll({ restaurantId, employeeId, employeeName, employee, pro
       </section>
       {dialog && <PersonnelReportInputDialog kind={dialog.kind} initialDate={dialog.date}
         baseUrl={personnelReportInputsUrl(restaurantId, employeeId)} employeeName={employeeName} onClose={() => setDialog(null)}
+        seasonal={seasonal} annual={annualClosingAvailable} partTime={partTime}
         onSaved={() => { setDialog(null); setSaved(true); setRevision((value) => value + 1); }} />}
+      {contractDialog && <EmployeeContractDialog edit={contractEdit} {...contractDialog}
+        onClose={() => setContractDialog(null)}
+        onAdministrativeSave={async (changes) => {
+          await onSave(changes);
+          setSaved(true);
+          setRevision((value) => value + 1);
+        }}
+        onSave={async (payload) => {
+          await axios.post(`${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/employees/reports/profile/${employeeId}/contract-change`, payload);
+          setSaved(true);
+          setRevision((value) => value + 1);
+        }} />}
     </div>
-    </DataEmployeesComponent>
   );
 }
 

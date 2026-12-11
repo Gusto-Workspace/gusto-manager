@@ -621,10 +621,22 @@ test("Pointeuse endpoints on an isolated loopback MongoDB database", {
     assert.equal((await saveMovement(0, 2)).status, 409);
     assert.equal((await saveMovement(1, -0.5)).status, 200);
     assert.deepEqual((await call("get", inputPath, movement)).data.values.entries.map(({ hours }) => hours), [2, -0.5]);
-    assert.equal((await call("put", inputPath, { employeeId: String(alice), kind: "amendment", date: "2025-03-03",
-      body: { revision: 0, values: { weeklyHours: 39 } } })).status, 200);
+    const employeeId = String(alice);
+    await Employee.collection.updateOne({ _id: alice, "restaurantProfiles.restaurant": restaurant },
+      { $set: { "restaurantProfiles.$.snapshot.dateOnPost": new Date("2025-01-01T12:00:00Z"),
+        "restaurantProfiles.$.employment.contractualUnit": "week", "restaurantProfiles.$.employment.contractualValue": 35 } });
+    const profilePath = reportPath + "/profile/:employeeId";
+    const contractPath = profilePath + "/contract-change";
+    const initial = await call("get", profilePath, { employeeId });
+    const body = { token: initial.data.contractEdit?.token, mode: "amendment", date: "2090-03-06",
+      changes: { weeklyHours: 39, hourlyBasis: "week", hourlyRate: 16 } };
+    assert.equal((await call("post", contractPath, { employeeId, body })).status, 200);
+    assert.equal((await call("post", contractPath, { employeeId, body })).status, 409);
+    assert.equal((await call("post", contractPath, { employeeId, restaurantId: other, body })).status, 403);
+    assert.equal((await call("put", inputPath, { employeeId, kind: "amendment", date: "2090-03-08",
+      body: { revision: 0, values: { weeklyHours: 45 } } })).status, 409);
     const targetsPath = reportPath + "/planning-targets";
-    const targets = await call("get", targetsPath, { query: { from: "2025-03-03" } });
+    const targets = await call("get", targetsPath, { query: { from: "2090-03-06" } });
     assert.equal(targets.data.targets[String(alice)].minutes, 39 * 60);
     assert.equal((await call("get", targetsPath, { query: { from: "2025-03-03" }, restaurantId: other })).status, 403);
     assert.equal((await call("get", inputPath, { ...ids, employeeId: String(outside) })).status, 404);

@@ -242,7 +242,19 @@ test("direct settings ignore draft records, preserve a legacy future rule and ex
   assert.equal((await call(dayInput("dayEntry", today), "PUT", { revision: 0, values: declaration })).status, 422);
   const forfait = { target: 218, initialized: today, opening: 0, end: local.plus({ months: 10 }).toISODate() };
   assert.equal((await call(dayInput("dayForfait", today), "PUT", { revision: 0, values: forfait })).status, 200);
-  assert.equal((await call(dayInput("dayEntry", today), "PUT", { revision: 0, values: declaration })).status, 200);
+  const selfToken = jwt.sign({ role: "employee", id: String(employee), restaurantId: String(restaurant) }, process.env.JWT_SECRET);
+  const selfPath = `/restaurants/${restaurant}/employees/day-forfait/me`;
+  const self = (path, method, body) => fetch(`http://127.0.0.1:${listener.address().port}${path}`, { method, headers: {
+    Authorization: `Bearer ${selfToken}`, "Content-Type": "application/json",
+  }, body: body && JSON.stringify(body) });
+  assert.equal((await (await self(selfPath)).json()).active, true);
+  assert.equal((await self(selfPath.replace(String(restaurant), String(other)))).status, 403);
+  const selfEntry = selfPath + `/dayEntry/${today}`;
+  assert.equal((await self(selfEntry, "PUT", { revision: 0, values: { ...declaration, restHours: 9, workloadAlert: true } })).status, 200);
+  assert.equal((await call(dayInput("dayEntry", today), "PUT", { revision: 1, values: declaration })).status, 200);
+  assert.equal((await self(selfEntry, "PUT", { revision: 2, values: declaration })).status, 409);
+  const corrected = await (await call(dayInput("dayEntry", today))).json();
+  assert.equal(corrected.values.employeeDeclaration.restHours, 9);
   assert.equal((await call(dayInput("dayForfait", today), "PUT", { revision: 1,
     values: { ...forfait, initialized: local.plus({ days: 1 }).toISODate() } })).status, 409);
   const dayWorkbook = parseXlsxSheets(Buffer.from(await (await download()).arrayBuffer()));
@@ -262,19 +274,60 @@ test("direct settings ignore draft records, preserve a legacy future rule and ex
   const vacationDay = await (await call(reportPath + `?from=${vacationDate}&to=${vacationDate}`)).json();
   assert.equal(vacationDay.rows[0].values.extraEngagements, 2);
   assert.equal(vacationDay.rows[0].values.extraLeaveIndemnity, 20);
-  const firstContract = { contractType: "CDD", end: local.minus({ days: 1 }).toISODate(), weeklyHours: 30, hourlyRate: 15 };
-  assert.equal((await call(dayInput("contractPeriod", local.minus({ days: 10 }).toISODate()), "PUT", { revision: 0, values: firstContract })).status, 200);
-  assert.equal((await call(dayInput("contractPeriod", local.minus({ days: 1 }).toISODate()), "PUT", {
-    revision: 0, values: { ...firstContract, end: null, contractType: "CDI" },
-  })).status, 422);
+  const firstContract = { contractType: "CDD", end: local.minus({ months: 3 }).toISODate(), weeklyHours: 30, hourlyRate: 15 };
+  const changeContract = async (mode, date, changes) => {
+    const { contractEdit } = await (await call(filePath)).json();
+    return call(filePath + "/contract-change", "POST", { mode, date, changes, token: contractEdit.token });
+  };
+  assert.equal((await changeContract("new", local.minus({ months: 4 }).toISODate(), firstContract)).status, 200);
+  assert.equal((await changeContract("new", firstContract.end, { ...firstContract, end: null, contractType: "CDI" })).status, 409);
+  assert.equal((await changeContract("correction", today, { weeklyHours: 36 })).status, 409);
   const payrollProfile = await (await call(filePath)).json();
   assert.equal(payrollProfile.history.find(({ kind }) => kind === "contractPeriod").values.weeklyHours, 30);
-  assert.deepEqual(payrollProfile.currentContract, { date: null, type: null, weeklyHours: null });
+  assert.equal(payrollProfile.currentContract, null);
   assert.equal(payrollProfile.regimes.dayForfait, today);
   assert.equal(payrollProfile.regimes.extra, true);
   assert.equal(payrollProfile.balances.find(({ key }) => key === "rest:rttDays:balance").value, 2.5);
   await Employee.collection.updateOne({ _id: employee }, { $set: { "restaurantProfiles.0.snapshot.dateOnPost": local.toJSDate() } });
   assert.equal((await (await call(filePath)).json()).currentContract, null);
+
+  const contractPath = filePath + "/contract-change";
+  const getContract = async () => (await (await call(filePath)).json()).contractEdit;
+  const periodStart = local.minus({ months: 4 }).toISODate();
+  const movedStart = local.minus({ months: 4, days: 1 }).toISODate();
+  const payrollDate = local.minus({ months: 4, days: 2 }).toISODate();
+  const rawDate = local.minus({ months: 4, days: 3 }).toISODate();
+  const beforeToken = (await getContract()).token;
+  const historicalTarget = { kind: "contractPeriod", date: periodStart };
+  await Clock.collection.insertOne({ restaurant, employee, status: "closed", businessDate: rawDate,
+    clockInAt: new Date(`${rawDate}T12:00:00Z`), clockOutAt: new Date(`${rawDate}T13:00:00Z`), breaks: [],
+    payroll: { clockInAt: new Date(`${payrollDate}T12:00:00Z`), clockOutAt: new Date(`${payrollDate}T13:00:00Z`) } });
+  const protectedChange = await call(contractPath, "POST", { token: beforeToken, mode: "correction",
+    target: historicalTarget, changes: { start: payrollDate } });
+  assert.equal(protectedChange.status, 409);
+  assert.match((await protectedChange.json()).message, /période protégée/);
+  assert.equal((await getContract()).token, beforeToken);
+  await Clock.collection.deleteOne({ restaurant, employee, businessDate: rawDate });
+  const inFlight = [31, 32].map((weeklyHours) => call(contractPath, "POST", { token: beforeToken, mode: "correction",
+    target: historicalTarget, changes: { start: movedStart, weeklyHours } }));
+  const changes = await Promise.all(inFlight);
+  assert.deepEqual(changes.map(({ status }) => status).sort(), [200, 409]);
+  const obsolete = await call(contractPath, "POST", { token: beforeToken, mode: "correction",
+    target: { kind: "contractPeriod", date: movedStart }, changes: { weeklyHours: 40 } });
+  assert.equal(obsolete.status, 409);
+  const updated = await (await call(filePath)).json();
+  assert.deepEqual(updated.history.filter(({ kind }) => kind === "contractPeriod").map(({ date }) => date), [movedStart]);
+  assert.ok([31, 32].includes(updated.history[0].values.weeklyHours));
+  assert.equal(updated.balances.find(({ key }) => key === "rest:rttDays:balance").value, 2.5);
+
+  const endCycle = local.minus({ days: 15 }).toISODate();
+  const startCycle = local.minus({ months: 2 }).toISODate();
+  assert.equal((await call(dayInput("annual", startCycle), "PUT", { revision: 0,
+    values: { target: 200, initialized: startCycle, end: endCycle, opening: 0 } })).status, 200);
+  const settlement = await call(dayInput("hoursEntry", today), "PUT", { revision: 0,
+    values: { operation: "paid", hours: 2, annualClosing: true } });
+  assert.equal(settlement.status, 200);
+  assert.equal((await settlement.json()).values.entries[0].annualCycleStart, startCycle);
 
   await Input.collection.insertOne({ _id: `${restaurant}:restaurant:rules:${future}`, restaurant, kind: "rules", date: future,
     values: { ...meal, quantity: 3 }, revision: 1, updatedBy: "old-admin" });
