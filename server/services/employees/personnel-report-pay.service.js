@@ -16,7 +16,7 @@ const variableFields = ["bonus", "bonusLabel", "advance", "advanceLabel"];
 const leaveFields = ["previousAcquired", "previousUsed", "previousBalance", "currentAcquired", "currentUsed", "currentBalance", "leaveAvailable"];
 const reportInputScopes = { contract: "fixed", variables: "month", meals: "day", rules: "month", leave: "day", overtime: "week",
   clockRules: "day", leaveRules: "fixed", hoursRules: "fixed", absenceRules: "fixed", amendment: "day", hoursEntry: "day", restEntry: "day", annual: "day",
-  dayForfait: "day", dayEntry: "day", restRule: "day", holidayRight: "day", extraEngagement: "day" };
+  dayForfait: "day", dayEntry: "day", restRule: "day", holidayRight: "day", extraEngagement: "day", contractPeriod: "day" };
 const restaurantInputKinds = ["rules", "overtime", "leaveRules", "hoursRules", "absenceRules", "clockRules"];
 const clockTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
@@ -132,7 +132,8 @@ function indexReportInputs(inputs) {
     if (versionedCollectiveKinds.includes(item.kind)) continue;
     const key = String(item.profile);
     if (!profiles.has(key)) profiles.set(key, { contract: {}, variables: [], meals: new Map(), leave: new Map(), skelloLeave: new Set(),
-      amendment: [], hoursEntry: [], restEntry: [], restRule: [], holidayRight: [], extraEngagement: [], annual: [], dayForfait: [], dayEntry: [], historicalWork: [], historicalLate: [] });
+      amendment: [], hoursEntry: [], restEntry: [], restRule: [], holidayRight: [], extraEngagement: [], contractPeriod: [],
+      annual: [], dayForfait: [], dayEntry: [], historicalWork: [], historicalLate: [] });
     const profile = profiles.get(key);
     if (item.kind === "contract") {
       profile.contract = item.values;
@@ -144,11 +145,12 @@ function indexReportInputs(inputs) {
       profile.leave.set(item.date, item.values);
       if (item.source === "skello") profile.skelloLeave.add(item.date);
     }
-    if (["amendment", "hoursEntry", "restEntry", "restRule", "holidayRight", "extraEngagement", "annual", "dayForfait", "dayEntry", "historicalWork", "historicalLate"].includes(item.kind)) profile[item.kind].push(item);
+    if (Array.isArray(profile[item.kind]) && item.kind !== "variables") profile[item.kind].push(item);
   }
   const descending = (first, second) => second.date.localeCompare(first.date);
   for (const profile of profiles.values()) {
     profile.amendment.sort(descending);
+    profile.contractPeriod.sort(descending);
     profile.annual.sort(descending);
     profile.restRule.sort(descending);
   }
@@ -198,7 +200,7 @@ function dayTakenMeals(day, taken) {
 }
 
 function calculateReportMeals({ days, filters, rules, taken, openingHours, start, end, workById, employee,
-  absenceMeals = new Map(), requiresValidatedWork = () => false }) {
+  absenceMeals = new Map(), requiresValidatedWork = () => false, isCovered = (date) => (!start || date >= start) && (!end || date <= end) }) {
   const calculation = new Map();
   const monthly = new Map();
   const validatedShifts = new Set(days.flatMap((day) => day.sessions
@@ -217,7 +219,7 @@ function calculateReportMeals({ days, filters, rules, taken, openingHours, start
   }
   let unknownRules = false;
   for (const day of days) {
-    if ((start && day.date < start) || (end && day.date > end)) continue;
+    if (!isCovered(day.date)) continue;
     const month = day.date.slice(0, 7);
     const rule = rules.find(({ date }) => date <= day.date)?.values;
     const shifts = requiresValidatedWork(day.date) ? []

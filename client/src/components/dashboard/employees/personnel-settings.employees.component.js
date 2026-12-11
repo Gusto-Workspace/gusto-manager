@@ -7,6 +7,7 @@ import frenchPlanning from "../../../../public/locales/fr/planning.json";
 import CatalogHeader from "../_shared/catalog-header.dashboard.component";
 import SettingHelp from "../_shared/setting-help.dashboard.component";
 import { directoryPath } from "./employee-directory.utils.mjs";
+import { parisPlanningDateKey } from "./planning-grid.utils.mjs";
 import { formatReportValue } from "./personnel-report.utils.mjs";
 import { LeaveBackfillForm } from "./personnel-report-input.employees.component";
 import { formatHrMinutes, mealAmountHelp } from "./personnel-rule-fields.mjs";
@@ -445,6 +446,34 @@ function Counters({ leave, hours, change, backfill, setBackfill, endpoint }) {
   </>;
 }
 
+function GuaranteedHolidays({ dates, onChange }) {
+  const currentYear = Number(parisPlanningDateKey(new Date()).slice(0, 4));
+  const [year, setYear] = useState(currentYear);
+  const selected = dates.filter((date) => date.startsWith(`${year}-`));
+  return <details className="mt-4 border-t border-darkBlue/10 pt-3 text-sm">
+    <summary className="cursor-pointer font-semibold">Jours fériés garantis HCR</summary>
+    <p className="my-3 text-darkBlue/70">Pour un établissement permanent, choisissez les jours garantis. Le 1er Mai suit ses propres règles.</p>
+    <label className="grid gap-1">
+      Année du calendrier
+      <select className={input} value={year} onChange={(event) => setYear(Number(event.target.value))}>
+        {[currentYear, currentYear + 1].map((item) => <option key={item} value={item}>{item}</option>)}
+      </select>
+    </label>
+    <div className="mt-3 grid gap-2 midTablet:grid-cols-3">
+      {Array.from({ length: 6 }, (_, index) => <label key={index} className="grid gap-1">
+        Jour garanti {index + 1}
+        <input type="date" className={input} min={`${year}-01-01`} max={`${year}-12-31`} value={selected[index] || ""}
+          onChange={(event) => {
+            const date = event.target.value;
+            const next = dates.filter((item) => item !== selected[index]);
+            if (date && !next.includes(date)) next.push(date);
+            onChange(next.sort());
+          }} />
+      </label>)}
+    </div>
+  </details>;
+}
+
 function AbsenceSettings({ rules, change }) {
   const categories = rules.absenceRules.categories;
   const payerFocus = useRef(null);
@@ -693,6 +722,8 @@ export default function PersonnelSettings({ restaurantId, employees = [] }) {
               <ChoiceNavigation choices={ruleTabs} value={ruleTab} onChange={setRuleTab} label="Règles et compteurs" />
               {ruleTab === "counters" && <Counters leave={rules.leaveRules} hours={rules.hoursRules} change={change}
                 backfill={backfill} setBackfill={setBackfill} endpoint={reportEndpoint} />}
+              {ruleTab === "counters" && convention === "1979" && <GuaranteedHolidays
+                dates={rules.overtime.guaranteedHolidays || []} onChange={(guaranteedHolidays) => change("overtime", { guaranteedHolidays })} />}
               {ruleTab === "report" && <Overtime value={rules.overtime} convention={convention} change={(values) => change("overtime", values)} />}
               {ruleTab === "general" && <>
                 <Row label="Convention collective" help="convention"><Dropdown name="Convention collective" value={convention}

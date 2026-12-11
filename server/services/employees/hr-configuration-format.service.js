@@ -1,7 +1,7 @@
 const { isDeepStrictEqual } = require("node:util");
 const { validInputDate, validateValues } = require("./personnel-report-pay.service");
 const { isValidDateKey } = require("./time-clock.service");
-const { overtimePlanningFields } = require("./personnel-report-rule-dates.service");
+const { optionalOvertimeFields } = require("./personnel-report-rule-dates.service");
 
 const FORMAT = "gusto.hr-configuration";
 const VERSION = 1;
@@ -60,7 +60,7 @@ function strictValues(kind, values) {
   let fields = definitions[kind];
   if (kind === "rules" && Object.hasOwn(values, "takenCriteria")) fields = [...fields, "takenCriteria"];
   if (kind === "overtime" && values.enabled === false) fields = ["enabled", "paidLeaveDays", ...(values.workdays != null ? ["workdays", "weekdays"] : [])];
-  if (kind === "overtime") fields = [...fields, ...overtimePlanningFields.filter((field) => Object.hasOwn(values, field))];
+  if (kind === "overtime") fields = [...fields, ...optionalOvertimeFields.filter((field) => Object.hasOwn(values, field))];
   if (kind === "clockRules") {
     if (values.enabled === false) fields = ["enabled"];
     else if (values.paidBreaks === true) fields = [...fields, "paidBreaks"];
@@ -122,7 +122,7 @@ function confirmRule(input, { kind, values, reason, confirmed }, on) {
       confirmed !== true || !text(reason, 500) ||
       !record(values) || Object.keys(values).some((field) => !definitions[kind].includes(field) &&
         !(kind === "clockRules" && field === "paidBreaks") && !(kind === "rules" && field === "takenCriteria") &&
-        !(kind === "overtime" && overtimePlanningFields.includes(field)))) {
+        !(kind === "overtime" && optionalOvertimeFields.includes(field)))) {
     throw new HrConfigurationError("Renseignez et justifiez la règle avant de la confirmer.");
   }
   const normalized = portableValues(kind, values);

@@ -7,7 +7,7 @@ const schema = new mongoose.Schema({
   profile: mongoose.Schema.Types.ObjectId,
   kind: { type: String, enum: ["contract", "variables", "meals", "rules", "leave", "overtime", "leaveRules",
     "hoursRules", "clockRules", "absenceRules", "amendment", "hoursEntry", "restEntry", "restRule", "annual", "dayForfait", "dayEntry",
-    "holidayRight", "extraEngagement", "historicalWork", "historicalLate", "convention"], required: true },
+    "holidayRight", "extraEngagement", "contractPeriod", "historicalWork", "historicalLate", "convention"], required: true },
   date: { type: String, required: true },
   values: { type: mongoose.Schema.Types.Mixed, required: true },
   source: { type: String, enum: ["skello"] },

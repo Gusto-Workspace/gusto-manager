@@ -99,7 +99,7 @@ function rollBuckets(bucket, preserveCarry) {
 }
 
 function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values: rules }] : [], snapshots, contractStart, contractEnd, reportEnd, asOf, absences, shifts,
-  validatedWorkDays = [], contractMinutes, isHoliday, isExtraDay = () => false }) {
+  validatedWorkDays = [], contractMinutes, isHoliday, isExcludedContractDate = () => false }) {
   const reportDate = civil(reportEnd);
   const cutoff = contractEnd && contractEnd < reportEnd ? civil(contractEnd) : reportDate;
   const accruedUntil = cutoff.toISODate() > asOf ? civil(asOf) : cutoff;
@@ -145,7 +145,7 @@ function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values:
   const cycleRule = ruleAt(versions, from.toISODate()) || current;
   let cycle = referenceStart(baseline ? initial : from, cycleRule.values.referenceMonth).toISODate();
   const acquiredThrough = accruedUntil.toISODate();
-  const activeMonths = new Set([...work].filter((date) => date && date >= from.toISODate() && date <= acquiredThrough && !isExtraDay(date))
+  const activeMonths = new Set([...work].filter((date) => date && date >= from.toISODate() && date <= acquiredThrough && !isExcludedContractDate(date))
     .map((date) => date.slice(0, 7)));
 
   let scheduled = 0;
@@ -168,7 +168,7 @@ function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values:
     for (let day = month; day <= monthEnd; day = day.plus({ days: 1 })) {
       if (isExcludedDay(day, rules, isHoliday)) continue;
       monthDays++;
-      if (day >= from && day <= cutoff && !isExtraDay(day.toISODate())) eligibleDates.push(day.toISODate());
+      if (day >= from && day <= cutoff && !isExcludedContractDate(day.toISODate())) eligibleDates.push(day.toISODate());
     }
     const hasActivity = eligibleDates.some((date) => date <= acquiredThrough && (work.has(date) ||
       [...(absenceDays.get(date)?.keys() || [])].some((type) => allowed.has(type) || type === "sick_leave"))) ||

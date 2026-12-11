@@ -1,5 +1,5 @@
 const versionedCollectiveKinds = ["hoursRules", "absenceRules", "leaveRules"];
-const overtimePlanningFields = ["plannedPause", "employerChargesPercent"];
+const optionalOvertimeFields = ["plannedPause", "employerChargesPercent", "guaranteedHolidays"];
 
 function ruleVersions(inputs, kind) {
   return inputs.filter((item) => item.kind === kind).sort((first, second) => second.date.localeCompare(first.date));
@@ -13,4 +13,4 @@ function overtimePlanningField(versions, field, date) {
   return versions.find((item) => item.date <= date && item.values && Object.hasOwn(item.values, field))?.values[field];
 }
 
-module.exports = { versionedCollectiveKinds, ruleVersions, ruleAt, overtimePlanningFields, overtimePlanningField };
+module.exports = { versionedCollectiveKinds, ruleVersions, ruleAt, optionalOvertimeFields, overtimePlanningField };

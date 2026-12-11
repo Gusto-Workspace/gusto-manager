@@ -131,6 +131,55 @@ test("a dated pay amendment retains both known rates without supplying a period 
   assert.ok(details.rows.flat().includes(16));
 });
 
+test("the contractual monthly reference converts a stable weekly contract even in a partial report", () => {
+  for (const [weekly, monthly] of [[35, 151.67], [39, 169], [24, 104]]) {
+    const employee = profileEmployee([], [], { contractualUnit: "week", contractualValue: weekly, contractType: "CDI" });
+    const data = report({ employee, from: "2026-11-07", to: "2026-11-10" });
+    assert.equal(data.rows[0].values.monthlyHours, monthly);
+    const [summary] = parseXlsxSheets(buildPersonnelReportWorkbook(data));
+    assert.equal(summary.rows[3][summary.rows[2].indexOf("Volume Horaire Mensuel (h)")], monthly);
+  }
+});
+
+test("successive contracts keep dates, volumes and rates across a gap in the same week", () => {
+  const first = { contractType: "CDD", end: "2026-11-03", weeklyHours: 35, hourlyRate: 14.5, grossSalary: 2200 };
+  const second = { contractType: "CDI", end: null, weeklyHours: 25, hourlyRate: 16, grossSalary: 1720 };
+  assert.deepEqual(validateValues("contractPeriod", first, "2026-11-02"), first);
+  const employee = profileEmployee(workWeek("2026-11-02", [7, 7, 0, 5, 5]), [],
+    { contractualUnit: "week", contractualValue: 25, contractType: "CDI" });
+  const inputs = [
+    input("contractPeriod", "2026-11-02", first),
+    input("contractPeriod", "2026-11-05", second),
+    input("amendment", "2026-11-03", { weeklyHours: 30, hourlyRate: 15 }),
+    input("overtime", "2026-11-02", { ...overtimeRules, source: "planning" }),
+  ];
+  const data = report({ employee, inputs, from: "2026-11-02", to: "2026-11-08" });
+  const [row] = data.rows;
+  assert.equal(row.weeklyHours["2026-W45"].contractWeek, 1380);
+  assert.equal(row.values.monthlyHours, null);
+  assert.equal(row.values.hourlyRate, null);
+  assert.equal(row.values.grossSalary, null);
+  assert.deepEqual(row.contractRates.map(({ hourlyRate }) => hourlyRate), [14.5, 15, 16]);
+  const secondReport = report({ employee, inputs, from: "2026-11-05", to: "2026-11-08" });
+  assert.equal(secondReport.rows[0].values.monthlyHours, 108.33);
+  assert.equal(secondReport.rows[0].values.grossSalary, 1720);
+  const [, details] = parseXlsxSheets(buildPersonnelReportWorkbook(data));
+  assert.ok(details.rows.flat().includes("CDD"));
+  assert.ok(details.rows.flat().includes(16));
+});
+
+test("adding an ended historical contract preserves a legacy contract with a later explicit start", () => {
+  const employee = profileEmployee([], [], { contractualUnit: "week", contractualValue: 35, contractType: "CDI" });
+  employee.restaurantProfiles[0].snapshot.dateOnPost = date("2026-11-05");
+  const inputs = [input("contractPeriod", "2026-11-02", { contractType: "CDD", end: "2026-11-03", weeklyHours: 24, hourlyRate: 14 }),
+    input("contract", "-", { hourlyRate: 15, grossSalary: 2275 })];
+  const run = (from, to = from) => report({ employee, inputs, from, to }).rows[0];
+  assert.equal(run("2026-11-04").values.weeklyHours, null);
+  assert.deepEqual(run("2026-11-05", "2026-11-06").contractRates.map(({ hourlyRate }) => hourlyRate), [15]);
+  assert.equal(run("2026-11-05").values.monthlyHours, 151.67);
+  assert.equal(run("2026-11-05").values.grossSalary, 2275);
+});
+
 test("planning pause settings are optional and validated independently of the overtime bands", () => {
   const plannedPause = { afterMinutes: 360, durationMinutes: 20 };
   assert.deepEqual(validateValues("overtime", { enabled: false, plannedPause }), { enabled: false, plannedPause });
@@ -185,7 +234,7 @@ test("a forfait in days counts declared half days separately from retained worki
   const inputs = [
     input("overtime", "2026-11-02", { ...overtimeRules, source: "planning" }),
     input("dayForfait", "2026-11-02", { end: "2027-10-31", target: 218, initialized: "2026-11-02", opening: 0 }),
-    input("dayEntry", "2026-11-02", { worked: 0.5, absent: 0, rest: 0.5, restType: "weekly" }),
+    input("dayEntry", "2026-11-02", { worked: 0.5, absent: 0, rest: 0.5, restType: "weekly", workloadNote: "Charge signalée" }),
     input("dayEntry", "2026-11-03", { worked: 1, absent: 0, rest: 0, restType: null }),
     input("dayEntry", "2026-11-04", { worked: 0, absent: 1, rest: 0, restType: null }),
   ];
@@ -193,11 +242,29 @@ test("a forfait in days counts declared half days separately from retained worki
   const { values } = data.rows[0];
   assert.deepEqual([values.dayForfaitWorked, values.dayForfaitAbsent, values.dayForfaitRest, values.dayForfaitRemaining], [1.5, 1, 0.5, 216.5]);
   assert.deepEqual([values.weeklyHours, values.structural, values.referenceWorked], [null, null, 480]);
-  const [summary] = parseXlsxSheets(buildPersonnelReportWorkbook(data));
+  const [summary, employeeSheet] = parseXlsxSheets(buildPersonnelReportWorkbook(data));
   assert.equal(summary.rows[3][summary.rows[2].indexOf("Jours travaillés déclarés (j)")], 1.5);
+  assert.ok(employeeSheet.rows.flat().includes("Charge signalée"));
+  assert.equal(validateValues("dayEntry", inputs[2].values, "2026-11-02")?.workloadNote, "Charge signalée");
   assert.equal(validateValues("dayForfait", { ...inputs[1].values, target: 218.5 }, "2026-11-02"), null);
   assert.equal(validateValues("dayEntry", { worked: 0.5, absent: 0.5, rest: 0.5, restType: "weekly" }, "2026-11-02"), null);
   assert.equal(validateValues("dayEntry", { worked: 0.5, absent: 0, rest: 0.5 }, "2026-11-02"), null);
+});
+
+test("a forfait counts an approved half-day of absence once and a declaration takes precedence", () => {
+  const employee = profileEmployee([], [paidLeave("day-off", "2026-11-04", "morning")],
+    { contractualUnit: "week", contractualValue: 35, contractType: "CDI" });
+  const cycle = input("dayForfait", "2026-11-02", { end: "2027-10-31", target: 218, initialized: "2026-11-02", opening: 0 });
+  const run = (entries = []) => report({ employee, inputs: [cycle, ...entries], from: "2026-11-02", to: "2026-11-30" }).rows[0];
+  assert.equal(run().values.dayForfaitAbsent, 0.5);
+  assert.equal(run().values.dayForfaitWorked, 0);
+  const override = input("dayEntry", "2026-11-04", { worked: 0.5, absent: 0.5, rest: 0 });
+  assert.equal(run([override]).values.dayForfaitAbsent, 0.5);
+  assert.equal(run([override]).values.dayForfaitWorked, 0.5);
+  employee.restaurantProfiles[0].leaveRequests.push({ ...paidLeave("rest", "2026-11-04", "full"), absenceType: "weekly_rest" });
+  assert.equal(run().values.dayForfaitAbsent, null);
+  assert.equal(run().values.dayForfaitRest, null);
+  assert.equal(run([override]).values.dayForfaitAbsent, 0.5);
 });
 
 test("eligible fixed RTT accrues only for complete months and preserves a later opening snapshot", () => {
@@ -276,6 +343,53 @@ test("a guaranteed holiday on a rest day creates a right and a paid day off sett
   assert.equal(validateValues("holidayRight", { outcome: "settled", quantity: 1, settledOn: "2026-11-10" }, "2026-11-11"), null);
 });
 
+test("the collective HCR dates credit an evidenced holiday once and an individual decision takes precedence", () => {
+  const employee = profileEmployee([], [], { contractualUnit: "week", contractualValue: 35, contractType: "CDI" });
+  employee.restaurantProfiles[0].snapshot.dateOnPost = date("2024-01-01");
+  const rules = { ...overtimeRules, guaranteedHolidays: ["2026-11-11"] };
+  assert.deepEqual(validateValues("overtime", rules).guaranteedHolidays, ["2026-11-11"]);
+  assert.equal(validateValues("overtime", { ...rules, guaranteedHolidays: ["2026-05-01"] }), null);
+  const opening = input("restEntry", "2026-10-31", { entries: [{ operation: "opening", counter: "holidayDays", quantity: 0, title: "Solde vérifié" }] });
+  const badge = session("holiday", "2026-11-11T09:00", "2026-11-11T16:00", { reviews: [{ type: "validated" }] });
+  const run = (extra = [], sessions = [badge]) => report({ employee, sessions,
+    inputs: [opening, input("overtime", "2026-11-02", rules), ...extra] }).rows[0];
+  assert.equal(run().values["rest:holidayDays:balance"], 1);
+  assert.equal(run().values["rest:holidayDays:credit"], 1);
+  assert.equal(run([input("holidayRight", "2026-11-11", { outcome: "paidOff", quantity: 1 })]).values["rest:holidayDays:balance"], 0);
+  const manual = input("restEntry", "2026-11-11", { entries: [{ operation: "credit", counter: "holidayDays", quantity: 1 }] });
+  assert.equal(run([manual]).values["rest:holidayDays:balance"], 1);
+  assert.equal(run([], []).notes.some(({ message }) => /jour férié garanti à qualifier/i.test(message)), true);
+  employee.restaurantProfiles[0].employment.contractualValue = 24;
+  assert.equal(run().values["rest:holidayDays:balance"], 1);
+  employee.restaurantProfiles[0].leaveRequests.push({ ...paidLeave("rest", "2026-11-11", "full"), absenceType: "weekly_rest" });
+  assert.equal(run([], []).values["rest:holidayDays:balance"], 0);
+});
+
+test("an unsettled guaranteed HCR holiday remains in the balance past June and is flagged for payment", () => {
+  const employee = profileEmployee([], [], { contractualUnit: "week", contractualValue: 35, contractType: "CDI" });
+  employee.restaurantProfiles[0].snapshot.dateOnPost = date("2024-01-01");
+  const opening = input("restEntry", "2026-10-31", { entries: [{ operation: "opening", counter: "holidayDays", quantity: 0 }] });
+  const rules = input("overtime", "2026-11-02", { ...overtimeRules, guaranteedHolidays: ["2026-11-11"] });
+  const build = (to, manual = []) => report({ employee, inputs: [opening, rules, ...manual], from: "2027-06-01", to, asOf: to,
+    sessions: [session("holiday", "2026-11-11T09:00", "2026-11-11T16:00", { reviews: [{ type: "validated" }] })] });
+  const run = (to, manual) => build(to, manual).rows[0];
+  const message = (row) => row.notes.find(({ message }) => message.includes("30/06/2027"))?.message;
+  assert.match(message(run("2027-06-29")), /régulariser/);
+  const due = run("2027-07-01");
+  assert.equal(due.values["rest:holidayDays:balance"], 1);
+  assert.match(message(due), /rémunérer/);
+  const workbook = parseXlsxSheets(buildPersonnelReportWorkbook(build("2027-07-01")));
+  assert.ok(workbook.some(({ rows }) => rows.flat().some((cell) => typeof cell === "string" && cell.includes(message(due)))));
+  const settled = input("holidayRight", "2026-11-11", { outcome: "settled", quantity: 1, settledOn: "2027-06-30" });
+  assert.equal(message(run("2027-07-01", [settled])), undefined);
+  const other = input("holidayRight", "2026-12-25", { outcome: "rest", quantity: 1 });
+  const calendar = input("overtime", "2026-11-09", { ...overtimeRules, guaranteedHolidays: ["2026-11-11", "2026-12-25"] });
+  const partial = input("restEntry", "2026-12-27", { entries: [{ operation: "used", counter: "holidayDays", quantity: 1 }] });
+  const unresolved = run("2027-07-01", [other, calendar, partial]);
+  assert.equal(unresolved.values["rest:holidayDays:balance"], 1);
+  assert.match(message(unresolved), /rapprocher/);
+});
+
 test("a paid break remains visible as a punch and is included in pay without increasing effective night work", () => {
   const { suggestedPayroll } = require("../../services/employees/time-clock-payroll.service");
   const start = "2026-11-03T22:00", end = "2026-11-04T02:00";
@@ -320,7 +434,7 @@ test("the report uses the same planned, clocked, and payroll values as the regis
   assert.deepEqual([values.paid, values.paidBreak, values.delta], [320, 25, -20]);
   assert.equal(values.mealsDue, undefined);
   assert.equal(values.weeklyHours, 39);
-  assert.equal(values.monthlyHours, null);
+  assert.equal(values.monthlyHours, 169);
   assert.equal(values["2026-W45"], null);
   assert.deepEqual(output.rows[0].weeklyHours["2026-W45"], {
     provisional: false, planned: 340, plannedBreak: 20, draft: 120, gross: 345, clockBreak: 10,

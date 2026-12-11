@@ -2,7 +2,7 @@ const { DateTime } = require("luxon");
 const { getRangeBounds, toLocalDateKey } = require("./time-clock.service");
 const { payrollDayShares } = require("./time-clock-payroll.service");
 const { validAbsences, validWeekdays, absenceFractionsByDay } = require("./personnel-report-counters.service");
-const { effectiveContract, contractDayPortion } = require("./personnel-report-ledgers.service");
+const { effectiveContract, contractDayPortion, isGuaranteedHolidayDate } = require("./personnel-report-ledgers.service");
 
 const ZONE = "Europe/Paris";
 const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -10,7 +10,19 @@ const minutes = (hours) => Math.round(hours * 60);
 const positiveOverlap = (start, end, from, to) => Math.max(0, (Math.min(+end, +to) - Math.max(+start, +from)) / 60_000);
 
 function validateOvertimeRules(values) {
-  const { paidLeaveDays = null, plannedPause = null, employerChargesPercent = null } = values;
+  const { paidLeaveDays = null, plannedPause = null, employerChargesPercent = null, guaranteedHolidays } = values;
+  const holidays = {};
+  if (guaranteedHolidays !== undefined) {
+    if (!Array.isArray(guaranteedHolidays) || guaranteedHolidays.length > 36 ||
+        !guaranteedHolidays.every(isGuaranteedHolidayDate) || new Set(guaranteedHolidays).size !== guaranteedHolidays.length) return null;
+    const years = new Map();
+    for (const date of guaranteedHolidays) {
+      const year = date.slice(0, 4);
+      years.set(year, (years.get(year) || 0) + 1);
+      if (years.get(year) > 6) return null;
+    }
+    holidays.guaranteedHolidays = [...guaranteedHolidays].sort();
+  }
   if (![null, 5, 6].includes(paidLeaveDays)) return null;
   const leaveBasis = paidLeaveDays === null ? {} : { paidLeaveDays };
   const pause = {};
@@ -27,7 +39,7 @@ function validateOvertimeRules(values) {
   if (values.enabled === false) {
     const { workdays, weekdays } = values;
     if (workdays !== undefined && (![3, 4, 5, 6, 7].includes(workdays) || !validWeekdays(weekdays, workdays))) return null;
-    return { enabled: false, ...leaveBasis, ...pause, ...charges, ...(workdays !== undefined && { workdays, weekdays: weekdays ?? null }) };
+    return { enabled: false, ...leaveBasis, ...pause, ...charges, ...holidays, ...(workdays !== undefined && { workdays, weekdays: weekdays ?? null }) };
   }
   const { enabled, source, ordinary, firstEnd, secondEnd, firstRate, secondRate, lastRate,
     complementBand, complementFirstRate, complementLastRate, workdays, creditedAbsences,
@@ -48,14 +60,14 @@ function validateOvertimeRules(values) {
   return { enabled, source, ordinary, firstEnd, secondEnd, firstRate, secondRate, lastRate,
     complementBand, complementFirstRate, complementLastRate, workdays, creditedAbsences: [...new Set(creditedAbsences)],
     nightStart: nightRate === null ? null : nightStart, nightEnd: nightRate === null ? null : nightEnd,
-    nightRate, sundayRate, holidayRate, weekdays: weekdays ?? null, ...leaveBasis, ...pause, ...charges,
+    nightRate, sundayRate, holidayRate, weekdays: weekdays ?? null, ...leaveBasis, ...pause, ...charges, ...holidays,
     ...(planningAttribution && { planningAttribution }),
     ...(plannedNightGross && { plannedNightGross }),
     ...(countHolidays && { countHolidays }),
     ...(structuralMonthly && { structuralMonthly }) };
 }
 
-function paidLeaveCredits(week, absences, rule, { base, start, end, amendments }, isHoliday) {
+function paidLeaveCredits(week, absences, rule, { contractAt }, isHoliday) {
   const credits = new Map();
   if (!rule?.paidLeaveDays) return credits;
   const relevant = absences.filter(({ type, startDate, endDate }) =>
@@ -65,8 +77,7 @@ function paidLeaveCredits(week, absences, rule, { base, start, end, amendments }
   let total = 0;
   for (let day = DateTime.fromISO(week.from, { zone: ZONE }); day.toISODate() <= week.to; day = day.plus({ days: 1 })) {
     const date = day.toISODate();
-    if ((start && date < start) || (end && date > end)) continue;
-    const daily = Math.round(effectiveContract(amendments, base, date) * 60) / rule.paidLeaveDays;
+    const daily = Math.round((contractAt(date)?.weeklyHours || 0) * 60) / rule.paidLeaveDays;
     if (!daily) continue;
     const entries = absenceFractionsByDay(relevant, eligibility, isHoliday, day, day, daily).get(date);
     if (entries?.get("weekly_rest") === 1) continue;
@@ -200,17 +211,19 @@ function absenceCredit(absences, daily, rule, paidLeave, timedSickness) {
   return { credited, excluded: Math.min(excluded, Math.max(daily, paidLeave, timedSickness) - credited) };
 }
 
-function monthlyStructuralHours(values, weeks, rules, from, to, volume, contractStart, contractEnd, amendments, activeAnnual) {
+function monthlyStructuralHours(values, weeks, rules, from, to, contractAt, activeAnnual) {
   const month = DateTime.fromISO(from, { zone: ZONE });
   const ruleAt = (monday) => rules.find(({ date }) => date <= monday)?.values;
   const reportWeeks = weeks.filter((week) => week.from <= to && week.to >= from);
   const rule = ruleAt(reportWeeks[0]?.from);
   if (!rule?.structuralMonthly || !Number.isFinite(values.structural) || activeAnnual || month.day !== 1 ||
-      month.endOf("month").toISODate() !== to || (contractStart && contractStart > from) ||
-      (contractEnd && contractEnd < to) || reportWeeks.some((week) => ruleAt(week.from) !== rule)) return;
-  const contract = effectiveContract(amendments, volume, from);
+      month.endOf("month").toISODate() !== to || reportWeeks.some((week) => ruleAt(week.from) !== rule)) return;
+  const firstContract = contractAt(from);
+  if (!firstContract) return;
+  const contract = firstContract.weeklyHours;
   for (let day = month.plus({ days: 1 }); day.toISODate() <= to; day = day.plus({ days: 1 })) {
-    if (effectiveContract(amendments, volume, day.toISODate()) !== contract) return;
+    const active = contractAt(day.toISODate());
+    if (!active || active.weeklyHours !== contract || active.start !== firstContract.start) return;
   }
   const known = values.structural;
   const bands = [[rule.ordinary, rule.firstEnd, rule.firstRate], [rule.firstEnd, rule.secondEnd, rule.secondRate],
@@ -242,7 +255,9 @@ function applySpecialPremiums(items, date, dayValues, rule, isHoliday) {
 
 function calculateOvertime({ days, absences, shifts, weeks, rules, contractMinutes, contractStart, contractEnd,
   observedContractFrom, requiresEngagementReview = () => false,
-  amendments = [], trackHours = false, annualPeriods = [], dayForfait = () => false, from, to, isHoliday, leaveCredits = new Map() }) {
+  amendments = [], trackHours = false, annualPeriods = [], dayForfait = () => false, from, to, isHoliday, leaveCredits = new Map(),
+  contractAt = (date) => (contractStart && date < contractStart) || (contractEnd && date > contractEnd) ? null
+    : { start: contractStart, weeklyHours: effectiveContract(amendments, contractMinutes / 60, date) } }) {
   if (!rules.some(({ values }) => values.enabled) && !trackHours) {
     return { values: {}, weekData: [], daily: new Map() };
   }
@@ -295,9 +310,9 @@ function calculateOvertime({ days, absences, shifts, weeks, rules, contractMinut
         !weekAbsences.some(({ type }) => type !== "weekly_rest")));
     const effectiveDays = weekDates.flatMap((day) => {
       const date = day.toISODate();
-      if ((contractStart && date < contractStart) || (contractEnd && date > contractEnd)) return [];
-      const volume = effectiveContract(amendments, contractMinutes / 60, date);
-      const contractual = minutes(volume);
+      const contract = contractAt(date);
+      if (!contract) return [];
+      const contractual = minutes(contract.weeklyHours);
       const target = contractDayPortion(contractual, day.weekday, weekdayOrder);
       const fallback = weeklyPlanning.get(date) || [];
       const attendance = byDay.get(date);
@@ -427,7 +442,7 @@ function calculateOvertime({ days, absences, shifts, weeks, rules, contractMinut
     weekResult.premiumBonus = Math.round(weightedExtra);
   }
   for (const key of unavailable) values[key] = null;
-  monthlyStructuralHours(values, weeks, rules, from, to, contractMinutes / 60, contractStart, contractEnd, amendments, annualPeriods.length > 0);
+  monthlyStructuralHours(values, weeks, rules, from, to, contractAt, annualPeriods.length > 0);
   return { values, weekData, daily: dailyPremium };
 }
 

@@ -18,6 +18,8 @@ const restCounters = {
   holidayDays: ["Jours fériés garantis", "j"],
 };
 const forfaitRestTypes = { weekly: "Repos hebdomadaire", holiday: "Jour férié", rtt: "Repos du forfait", other: "Autre repos" };
+const isGuaranteedHolidayDate = (date) => isValidDateKey(date) && !date.endsWith("-05-01") &&
+  isFrenchPublicHoliday(civil(date).set({ hour: 12 }).toJSDate());
 
 function validateLedgerInput(kind, values, date) {
   if (kind === "absenceRules") {
@@ -42,6 +44,16 @@ function validateLedgerInput(kind, values, date) {
         (until !== null && (!isValidDateKey(until) || until < date)) ||
         (label !== null && (typeof label !== "string" || label.length > 120))) return null;
     return { weeklyHours, ...(hourlyRate !== null && { hourlyRate }), until, label: label?.trim() || null };
+  }
+  if (kind === "contractPeriod") {
+    const { contractType, end = null, weeklyHours, hourlyRate = null, monthlyHours = null, grossSalary = null } = values;
+    if (!["CDI", "CDD", "CDD saisonnier", "Alternance"].includes(contractType) ||
+        (end !== null && (!isValidDateKey(end) || end < date)) ||
+        !amount(weeklyHours, 0.01, 168) ||
+        (monthlyHours !== null && !amount(monthlyHours, 0.01, 728)) ||
+        [hourlyRate, grossSalary].some((value) => value !== null && (!amount(value, 0.01, 1_000_000) ||
+          Math.abs(value * 100 - Math.round(value * 100)) > 1e-8))) return null;
+    return { contractType, end, weeklyHours, hourlyRate, ...(monthlyHours !== null && { monthlyHours }), ...(grossSalary !== null && { grossSalary }) };
   }
   if (kind === "hoursRules") {
     const { start = null, enhanced = false } = values;
@@ -73,8 +85,8 @@ function validateLedgerInput(kind, values, date) {
   }
   if (kind === "holidayRight") {
     const { outcome, quantity, settledOn = null } = values;
-    if (!["worked", "rest", "paidOff", "settled", "cancelled"].includes(outcome) || !isValidDateKey(date) || date.endsWith("-05-01") ||
-        !isFrenchPublicHoliday(civil(date).set({ hour: 12 }).toJSDate()) || (outcome === "cancelled" ? quantity !== 0 : ![0.5, 1].includes(quantity)) ||
+    if (!["worked", "rest", "paidOff", "settled", "cancelled"].includes(outcome) || !isGuaranteedHolidayDate(date) ||
+        (outcome === "cancelled" ? quantity !== 0 : ![0.5, 1].includes(quantity)) ||
         (outcome === "settled" ? !isValidDateKey(settledOn) || settledOn < date : settledOn !== null)) return null;
     return { outcome, quantity, ...(settledOn && { settledOn }) };
   }
@@ -104,10 +116,11 @@ function validateLedgerInput(kind, values, date) {
     return { end, target, initialized, opening };
   }
   if (kind === "dayEntry") {
-    const { worked, absent, rest, restType = null } = values;
+    const { worked, absent, rest, restType = null, workloadNote = null } = values;
     if (![worked, absent, rest].every((part) => [0, 0.5, 1].includes(part)) || worked + absent + rest > 1 ||
+        (workloadNote !== null && (typeof workloadNote !== "string" || workloadNote.length > 300 || /\p{Cc}/u.test(workloadNote))) ||
         (rest > 0 ? typeof restType !== "string" || !Object.hasOwn(forfaitRestTypes, restType) : restType !== null)) return null;
-    return { worked, absent, rest, restType };
+    return { worked, absent, rest, restType, ...(workloadNote?.trim() && { workloadNote: workloadNote.trim() }) };
   }
   return null;
 }
@@ -117,18 +130,39 @@ function effectiveContract(amendments, base, date, field = "weeklyHours") {
     (!item.values.until || date <= item.values.until))?.values[field] ?? base;
 }
 
+function canUseLegacyContract(prior, start) {
+  return !prior || Boolean(start && prior.values.end && prior.values.end < start);
+}
+
+function contractualSchedule(periods, amendments, legacy) {
+  return (date) => {
+    const prior = periods.find((item) => item.date <= date);
+    const period = prior && (!prior.values.end || prior.values.end >= date) ? prior : null;
+    if (!period && (!canUseLegacyContract(prior, legacy.start) || (legacy.start && date < legacy.start) || (legacy.end && date > legacy.end))) return null;
+    const contract = period?.values || legacy;
+    const applicable = period ? amendments.filter((item) => item.date >= period.date)
+      : prior ? amendments.filter((item) => item.date >= legacy.start) : amendments;
+    const weeklyHours = effectiveContract(applicable, contract.weeklyHours, date);
+    const explicit = period ? contract.monthlyHours : legacy.monthlyHours;
+    const monthlyHours = weeklyHours === contract.weeklyHours && explicit > 0 ? explicit
+      : weeklyHours > 0 ? Math.round(weeklyHours * 52 / 12 * 100) / 100 : null;
+    return { ...contract, start: period?.date || legacy.start, weeklyHours, monthlyHours,
+      hourlyRate: effectiveContract(applicable, contract.hourlyRate, date, "hourlyRate") ?? null };
+  };
+}
+
 function contractDayPortion(value, day, weekdays) {
   const index = weekdays.indexOf(day);
   return index < 0 ? 0 : Math.floor(value * (index + 1) / weekdays.length) - Math.floor(value * index / weekdays.length);
 }
 
-function planningContractTarget({ from, base, start, end, amendments, weekdays }) {
+function planningContractTarget({ from, base, start, end, amendments, weekdays,
+  contractAt = contractualSchedule([], amendments, { start, end, weeklyHours: base }) }) {
   let total = 0;
   let covered = false;
   for (let day = civil(from), index = 0; index < 7; day = day.plus({ days: 1 }), index++) {
     const date = day.toISODate();
-    if ((start && date < start) || (end && date > end)) continue;
-    const volume = effectiveContract(amendments, base, date);
+    const volume = contractAt(date)?.weeklyHours;
     if (!volume) continue;
     covered = true;
     total += contractDayPortion(minutes(volume), day.weekday, weekdays);
@@ -155,6 +189,9 @@ function ledgerStart(filters, inputs) {
   }
   for (const item of inputs) {
     if (item.kind === "restRule" && (item.values.nightMode === "hcrHourly" || item.values.useRttAbsences) && item.date <= filters.to) bounds.push(item.date);
+    if (item.kind === "overtime") {
+      bounds.push(...(item.values.guaranteedHolidays || []).filter((date) => date >= item.date && date <= filters.to));
+    }
   }
   return bounds.reduce((earliest, date) => date < earliest ? date : earliest);
 }
@@ -273,7 +310,7 @@ function calculateRestLedger(entries, from, to, asOf) {
   return totals;
 }
 
-function automaticRestEntries(rules, { contractStart, contractEnd, to, asOf, nightByDate, fullTimeYear, manual, hasExtra }) {
+function automaticRestEntries(rules, { to, asOf, nightByDate, contractAt, manual, hasExtra }) {
   if (!rules.length) return [];
   const cutoff = [to, civil(asOf).minus({ days: 1 }).toISODate()].sort()[0];
   const credits = [];
@@ -283,12 +320,20 @@ function automaticRestEntries(rules, { contractStart, contractEnd, to, asOf, nig
   const active = (date) => ruleAt(rules, date)?.values;
   const stable = (field, first, last, value) => rules.every(({ date, values }) =>
     date <= first || date > last || (values[field] ?? null) === value);
+  const covered = (first, last, minimum = 0) => {
+    for (let day = first; day <= last; day = day.plus({ days: 1 })) {
+      const contract = contractAt(day.toISODate());
+      if (!contract?.start || contract.weeklyHours < minimum) return false;
+    }
+    return true;
+  };
   for (let month = civil(rules.at(-1).date).startOf("month"); month.toISODate() <= cutoff; month = month.plus({ months: 1 })) {
     const first = month.toISODate();
     const last = month.endOf("month").toISODate();
     if (last > cutoff) break;
     const rule = active(first);
-    if (rule && contractStart && contractStart <= first && (!contractEnd || contractEnd >= last) && !hasExtra(first, last)) {
+    if (rule && (rule.rttDays != null || rule.rttHours != null) &&
+        !hasExtra(first, last) && covered(month, month.endOf("month"))) {
       for (const counter of ["rttDays", "rttHours"]) {
         if (rule[counter] != null && stable(counter, first, last, rule[counter])) add(last, counter, rule[counter]);
       }
@@ -301,8 +346,7 @@ function automaticRestEntries(rules, { contractStart, contractEnd, to, asOf, nig
     let applies = false;
     for (let day = quarterStart; day.toISODate() <= last; day = day.plus({ days: 1 })) {
       const date = day.toISODate();
-      if (active(date)?.nightMode !== "hcrHourly" || (opening && date <= opening) || (contractStart && date < contractStart) ||
-          (contractEnd && date > contractEnd) || hasExtra(date, date)) continue;
+      if (active(date)?.nightMode !== "hcrHourly" || (opening && date <= opening) || !contractAt(date) || hasExtra(date, date)) continue;
       applies = true;
       const minutes = nightByDate(date);
       if (minutes === null) unknown = true;
@@ -313,7 +357,7 @@ function automaticRestEntries(rules, { contractStart, contractEnd, to, asOf, nig
       const year = month.startOf("year").toISODate();
       const yearly = active(year);
       if (yearly?.nightMode === "hcrAnnual" && stable("nightMode", year, last, yearly.nightMode) &&
-          !hasExtra(year, last) && fullTimeYear(year, last)) add(last, "nightDays", 2);
+          !hasExtra(year, last) && covered(civil(year), civil(last), 35)) add(last, "nightDays", 2);
     }
   }
   return credits;
@@ -374,4 +418,5 @@ function calculateAnnual(period, weekData, to, asOf) {
 
 module.exports = { validateLedgerInput, defaultAbsenceTypes, effectiveContract, annualPeriod,
   ledgerStart, ledgerEnd, applyHourLedger, calculateAnnual, contractDayPortion, planningContractTarget,
-  restCounters, calculateRestLedger, automaticRestEntries, holidayRestEntries, forfaitRestTypes, calculateDayForfait };
+  restCounters, calculateRestLedger, automaticRestEntries, holidayRestEntries, forfaitRestTypes, calculateDayForfait, contractualSchedule,
+  isGuaranteedHolidayDate, canUseLegacyContract };

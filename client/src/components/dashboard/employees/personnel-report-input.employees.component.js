@@ -32,6 +32,12 @@ const fieldsByKind = {
     ["hourlyRate", "Taux horaire brut de base (€)", "number"], ["grossSalary", "Salaire mensuel brut (€)", "number"],
     ["monthlyContractHours", "Heures mensuelles déclarées pour la paie (h)", "number"], ["transport", "Transport mensuel à reporter (€)", "number"],
   ],
+  contractPeriod: [
+    ["contractType", "Type de contrat", { CDI: "CDI", CDD: "CDD", "CDD saisonnier": "CDD saisonnier", Alternance: "Alternance" }],
+    ["end", "Date de fin comprise, si connue", "date"], ["weeklyHours", "Durée prévue par semaine (h)", "number"],
+    ["monthlyHours", "Volume mensualisé déclaré (h), si différent", "number"], ["hourlyRate", "Taux horaire brut (€)", "number"],
+    ["grossSalary", "Salaire mensuel brut (€)", "number"],
+  ],
   variables: [
     ["bonus", "Prime à ajouter ce mois (€)", "number"], ["bonusLabel", "Motif de la prime", "text"],
     ["advance", "Avance déjà versée à déduire (€)", "number"], ["advanceLabel", "Motif de l’avance", "text"],
@@ -67,7 +73,8 @@ const fieldsByKind = {
   dayForfait: [["end", "Fin de la période", "date"], ["target", "Nombre de jours prévu au forfait", "number"],
     ["initialized", "Début du suivi dans Gusto", "date"], ["opening", "Jours déjà travaillés avant le suivi", "number"]],
   dayEntry: [["worked", "Jours travaillés", "number"], ["absent", "Jours d’absence", "number"],
-    ["rest", "Jours de repos", "number"], ["restType", "Qualification du repos", forfaitRestTypes]],
+    ["rest", "Jours de repos", "number"], ["restType", "Qualification du repos", forfaitRestTypes],
+    ["workloadNote", "Observation sur la charge de travail, facultative", "text"]],
   hoursRules: [
     ["start", "Premier lundi de suivi du compteur", "date"], ["enhanced", "Ajouter les majorations au solde d’heures", "checkbox"],
   ],
@@ -80,6 +87,7 @@ const fieldsByKind = {
   ],
 };
 const titles = {
+  contractPeriod: "Enregistrer une période de contrat",
   contract: "Rémunération et contrat", variables: "Primes et avances", meals: "Repas pris sur place",
   ...hrFamilies,
   leave: "Reprendre les soldes de congés", amendment: "Renseigner un avenant au contrat",
@@ -91,6 +99,7 @@ const titles = {
   dayForfait: "Enregistrer un forfait en jours", dayEntry: "Déclarer une journée ou demi-journée",
 };
 const payrollHelp = {
+  contractPeriod: "Saisissez les dates et conditions de chaque contrat. Pour un contrat suivant, enregistrez d’abord la date de fin du précédent. Laissez vide le volume mensualisé si le contrat indique seulement la durée hebdomadaire.",
   contract: "Renseignez le salaire mensuel brut, le taux horaire, le volume mensuel, le transport ainsi que la date de fin et la note d’archivage. Ces données alimentent le rapport RH. Le bulletin de paie se prépare séparément.",
   amendment: "Renseignez le volume horaire hebdomadaire ou le taux horaire brut qui change à la date d’effet.",
   hoursEntry: "Les mouvements datés mettent à jour le compteur individuel ou le solde de repos. La règle commune reste dans Règles RH du restaurant.",
@@ -449,7 +458,8 @@ export function InputFields({ url, kind, meal, date, onSaved, nextMeal, onBusy, 
             </select>
           ) : (
             <input aria-label={shortLabel ? label : undefined} className={control} type={type} disabled={disabled} value={draft[key] ?? ""}
-              required={["quantity", "hours", "settledOn"].includes(key) || ["dayEntry", "dayForfait"].includes(kind) || (kind === "restEntry" && key === "title") ||
+              required={["quantity", "hours", "settledOn"].includes(key) || kind === "dayForfait" || (kind === "dayEntry" && type === "number") ||
+                (kind === "contractPeriod" && key === "weeklyHours") || (kind === "restEntry" && key === "title") ||
                 (kind === "extraEngagement" && ["reference", "end"].includes(key)) ||
                 (key === "amount" && draft.mode === "basket") ||
                 (kind === "overtime" && type === "number" && !optionalRates.includes(key))}
@@ -754,6 +764,7 @@ export default function PersonnelReportInputDialog({ kind, baseUrl, employeeName
   const [balanceLookup, setBalanceLookup] = useState(findLatestBalance ? "pending" : "done");
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [vacationSlot, setVacationSlot] = useState("1");
   function canLeave(message = "Fermer sans enregistrer vos modifications ?") {
     return !busy && (!dirty || window.confirm(message));
   }
@@ -810,7 +821,7 @@ export default function PersonnelReportInputDialog({ kind, baseUrl, employeeName
         </label> : !fixed && <label className="grid min-w-0 gap-1 text-sm font-medium">
           {monthInput ? "Mois de paie" : kind === "annual" ? "Début de la période de 12 mois" :
             ["hoursEntry", "restEntry"].includes(kind) ? "Date du mouvement" : kind === "dayEntry" ? "Date déclarée" :
-              kind === "dayForfait" ? "Début du forfait" : kind === "holidayRight" ? "Date du jour férié" :
+              kind === "dayForfait" ? "Début du forfait" : kind === "contractPeriod" ? "Début du contrat" : kind === "holidayRight" ? "Date du jour férié" :
                 kind === "extraEngagement" ? "Début de la vacation" : ["amendment", "restRule"].includes(kind) ? "Date d’effet" : "Solde à reprendre au"}
           <input className={control} disabled={busy || balanceLookup === "pending"} type={monthInput ? "month" : "date"} value={date}
             min={monthInput ? from?.slice(0, 7) : undefined} max={monthInput ? to?.slice(0, 7) :
@@ -819,7 +830,19 @@ export default function PersonnelReportInputDialog({ kind, baseUrl, employeeName
         </label>}
         {balanceLookup === "pending" && <p role="status" className="text-sm">Recherche du dernier solde enregistré…</p>}
         {balanceLookup === "failed" && <p role="alert" className="text-sm text-red">Impossible de retrouver le dernier solde. Choisissez une date.</p>}
-        {valid && <InputFields key={`${kind}:${date}`} url={`${baseUrl}/${kind}/${date}`} kind={kind} date={date} meal={meal}
+        {kind === "extraEngagement" && <label className="grid gap-1 text-sm font-medium">
+          Vacation du jour
+          <select className={control} disabled={busy} value={vacationSlot} onChange={(event) => {
+            if (canLeave("Changer de vacation sans enregistrer vos modifications ?")) {
+              setDirty(false);
+              setVacationSlot(event.target.value);
+            }
+          }}>
+            {Array.from({ length: 12 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}
+          </select>
+        </label>}
+        {valid && <InputFields key={`${kind}:${date}:${vacationSlot}`}
+          url={`${baseUrl}/${kind}/${date}${vacationSlot === "1" ? "" : `?slot=${vacationSlot}`}`} kind={kind} date={date} meal={meal}
           nextMeal={nextMeal} onBusy={setBusy} onDirty={setDirty} onSaved={(nextDate) => {
             if (nextDate) setDate(nextDate);
             onSaved({ keepOpen: Boolean(nextDate) });

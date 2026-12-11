@@ -8,7 +8,7 @@ export const contractUnits = { week: "h / semaine", month: "h / mois" };
 
 const input = "min-h-10 w-full rounded-lg border border-darkBlue/20 bg-white px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue";
 
-export default function DataEmployeesComponent({ section, employee, profile, onSave }) {
+export default function DataEmployeesComponent({ section, employee, profile, onSave, children, currentContract }) {
   const { t } = useTranslation("employees");
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
@@ -42,9 +42,15 @@ export default function DataEmployeesComponent({ section, employee, profile, onS
       { key: "emergencyContact", label: t("labels.emergencyContact"), value: value("emergencyContact") },
     ] : []),
   ];
+  const datedKeys = ["dateOnPost", "contractType", "contractualValue", "contractualUnit"];
+  const editableFields = currentContract ? fields.filter(({ key }) => !datedKeys.includes(key)) : fields;
+  const visibleFields = currentContract ? fields.map((field) => ({ ...field, value: ({
+    dateOnPost: currentContract.date ?? "", contractType: currentContract.type ?? "",
+    contractualValue: currentContract.weeklyHours ?? "",
+  })[field.key] ?? field.value })) : fields;
 
   function startEditing() {
-    reset(Object.fromEntries(fields.map((field) => [field.key, String(field.value)])));
+    reset(Object.fromEntries(editableFields.map((field) => [field.key, String(field.value)])));
     setError("");
     setEditing(true);
   }
@@ -52,7 +58,7 @@ export default function DataEmployeesComponent({ section, employee, profile, onS
   async function save(values) {
     setError("");
     try {
-      const changed = Object.fromEntries(fields.filter(({ key }) => dirtyFields[key]).map(({ key }) => [key, values[key]]));
+      const changed = Object.fromEntries(editableFields.filter(({ key }) => dirtyFields[key]).map(({ key }) => [key, values[key]]));
       await onSave(changed);
       setEditing(false);
     } catch (failure) {
@@ -63,7 +69,7 @@ export default function DataEmployeesComponent({ section, employee, profile, onS
   function display(field) {
     if (field.value === "") return "—";
     if (field.type === "date") return new Date(`${field.value}T12:00:00Z`).toLocaleDateString("fr-FR");
-    if (field.key === "contractualValue") return `${field.value} ${contractUnits[employment.contractualUnit] || employment.contractualUnit || "h"}`;
+    if (field.key === "contractualValue") return `${field.value} ${currentContract ? contractUnits.week : contractUnits[employment.contractualUnit] || employment.contractualUnit || "h"}`;
     return field.value;
   }
 
@@ -103,12 +109,12 @@ export default function DataEmployeesComponent({ section, employee, profile, onS
       {editing ? (
         <form onSubmit={handleSubmit(save)} noValidate className="grid gap-4 p-4 midTablet:p-5">
           <div className="grid gap-4 midTablet:grid-cols-2">
-            {isEmployment ? <>
-              {fields.slice(0, 4).map(renderField)}
+            {isEmployment && !currentContract ? <>
+              {editableFields.slice(0, 4).map(renderField)}
               <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] gap-2">
-                {fields.slice(4).map(renderField)}
+                {editableFields.slice(4).map(renderField)}
               </div>
-            </> : fields.map(renderField)}
+            </> : editableFields.map(renderField)}
           </div>
           {error && <p role="alert" className="text-sm text-red">{error}</p>}
           <div className="flex flex-wrap justify-end gap-2">
@@ -120,7 +126,7 @@ export default function DataEmployeesComponent({ section, employee, profile, onS
         </form>
       ) : (
         <dl className="grid gap-x-8 gap-y-4 p-4 midTablet:grid-cols-2 midTablet:p-5 [&>div:last-child]:border-b-0 midTablet:[&>div:nth-last-child(2):nth-child(odd)]:border-b-0">
-          {fields.filter(({ key }) => key !== "contractualUnit").map((field) => (
+          {visibleFields.filter(({ key }) => key !== "contractualUnit").map((field) => (
             <div className="min-w-0 border-b border-darkBlue/10 pb-3" key={field.key}>
               <dt className="text-xs font-medium text-darkBlue/65">{field.label}</dt>
               <dd className={`mt-1 text-sm font-medium ${field.key === "contractualValue" ? "whitespace-nowrap" : "break-words"}`}>{display(field)}</dd>
@@ -136,6 +142,7 @@ export default function DataEmployeesComponent({ section, employee, profile, onS
           ))}
         </dl>
       )}
+      {!editing && children}
     </section>
   );
 }

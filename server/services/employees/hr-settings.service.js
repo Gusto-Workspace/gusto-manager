@@ -15,7 +15,7 @@ const { validInputDate, validateValues, withStoredMealAmount } = require("./pers
 const { currentHrModel } = require("./hr-convention-model.service");
 const { getRangeBounds, toLocalDateKey } = require("./time-clock.service");
 const { defaultClockRules } = require("./time-clock-payroll.service");
-const { overtimePlanningFields, overtimePlanningField } = require("./personnel-report-rule-dates.service");
+const { optionalOvertimeFields, overtimePlanningField } = require("./personnel-report-rule-dates.service");
 
 const zone = "Europe/Paris";
 const conflict = (message) => new HrConfigurationError(message, 409);
@@ -66,7 +66,7 @@ function publicState(restaurant, records, today) {
   const rules = Object.fromEntries(kinds.map((kind) => [kind, selected[kind]?.values ?? null]));
   if (rules.overtime) {
     const versions = records.filter(({ kind }) => kind === "overtime");
-    const inherited = overtimePlanningFields.map((field) => [field, overtimePlanningField(versions, field, selected.overtime.date)]);
+    const inherited = optionalOvertimeFields.map((field) => [field, overtimePlanningField(versions, field, selected.overtime.date)]);
     rules.overtime = { ...rules.overtime, ...Object.fromEntries(inherited.filter(([, value]) => value !== undefined)) };
   }
   if (!rules.clockRules?.enabled) rules.clockRules = defaultClockRules;

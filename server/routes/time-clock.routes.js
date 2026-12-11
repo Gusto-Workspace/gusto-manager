@@ -53,7 +53,7 @@ const { versionedCollectiveKinds, ruleAt, overtimePlanningField } = require("../
 const { HrConfigurationError } = require("../services/employees/hr-configuration-format.service");
 const { readMealRules, clockMealProposal, mealRuleAt, mealEligible, validTaken } = require("../services/employees/taken-meals.service");
 const { previewLeaveBackfill, applyLeaveBackfill } = require("../services/employees/hr-leave-backfill.service");
-const { ledgerStart, effectiveContract, planningContractTarget, annualPeriod } = require("../services/employees/personnel-report-ledgers.service");
+const { ledgerStart, contractualSchedule, planningContractTarget, annualPeriod, restCounters, canUseLegacyContract } = require("../services/employees/personnel-report-ledgers.service");
 const { buildPersonnelReportWorkbook } = require("../services/excel/render-personnel-report-workbook.service");
 
 const {
@@ -361,16 +361,16 @@ async function loadPersonnelReport(restaurant, restaurantId, filters, { detail, 
   const { from, to } = filters;
   const weeks = listWeeks(from, to);
   const [employees, planningDays, inputs] = await reportReads([
-    EmployeeModel.find(workforceHistoryRoster(restaurantId, restaurant, getRangeBounds(from, to).start))
+    EmployeeModel.find(workforceHistoryRoster(restaurantId, restaurant, getRangeBounds(from, to).start, filters.employeeId ? [filters.employeeId] : undefined))
       .select("firstname lastname post dateOnPost +historicalImport restaurantProfiles._id restaurantProfiles.restaurant restaurantProfiles.archivedAt restaurantProfiles.snapshot.firstname restaurantProfiles.snapshot.lastname restaurantProfiles.snapshot.post restaurantProfiles.snapshot.dateOnPost restaurantProfiles.employment restaurantProfiles.shifts restaurantProfiles.leaveRequests")
       .select("rhArchiveIdentities").lean(),
     PlanningDay.find({ restaurant: restaurantId, date: { $gte: from, $lte: to } }).select("date publishedEmployees").lean(),
-    PersonnelReportInput.find({ restaurant: restaurantId, $or: [
+    PersonnelReportInput.find({ restaurant: restaurantId, ...(filters.employeeId && { employee: { $in: [null, filters.employeeId] } }), $or: [
       { kind: "contract" },
       { kind: "rules", date: { $lte: to } },
       { kind: "overtime", date: { $lte: weeks.at(-1).from } },
       { kind: { $in: versionedCollectiveKinds }, date: { $lte: weeks.at(-1).to } },
-      { kind: { $in: ["amendment", "hoursEntry", "annual"] }, date: { $lte: weeks.at(-1).to } },
+      { kind: { $in: ["amendment", "hoursEntry", "annual", "contractPeriod"] }, date: { $lte: weeks.at(-1).to } },
       { kind: { $in: ["restEntry", "restRule", "holidayRight", "dayEntry"] }, date: { $lte: to } },
       { kind: "dayForfait", date: { $lte: weeks.at(-1).to } },
       { kind: "extraEngagement", date: { $lte: weeks.at(-1).to } },
@@ -428,6 +428,61 @@ function personnelReportHandler(excel) {
 
 const reportPath = "/restaurants/:restaurantId/employees/reports";
 router.get(reportPath, authenticateToken, requirePersonnelReportAccess, personnelReportHandler(false));
+router.get(`${reportPath}/profile/:employeeId`, authenticateToken, requirePersonnelReportAccess, async (req, res, next) => {
+  try {
+    const { restaurantId, employeeId } = req.params;
+    if (!isValidObjectId(employeeId)) return res.status(400).json({ message: "Salarié invalide." });
+    const restaurant = req.personnelReportRestaurant;
+    const member = await EmployeeModel.findOne(workforceHistoryRoster(restaurantId, restaurant, null, [employeeId]))
+      .select("dateOnPost restaurantProfiles._id restaurantProfiles.restaurant restaurantProfiles.archivedAt restaurantProfiles.employment restaurantProfiles.snapshot.dateOnPost").lean();
+    const profile = findRestaurantProfile(member, restaurantId);
+    if (!profile) return res.status(404).json({ message: "Salarié introuvable dans ce restaurant." });
+    const now = DateTime.now().setZone("Europe/Paris");
+    const today = now.toISODate();
+    const [records, result] = await Promise.all([
+      PersonnelReportInput.find({ restaurant: restaurantId, employee: employeeId, profile: profile._id,
+        kind: { $in: ["contract", "contractPeriod", "amendment", "dayForfait", "annual", "restRule", "extraEngagement"] } })
+        .sort({ date: -1 }).select("kind date values -_id").lean(),
+      loadPersonnelReport(restaurant, restaurantId, { from: today, to: today, employeeId }),
+    ]);
+    const values = result.report.rows[0]?.values || {};
+    const active = (kind) => records.find((item) => item.kind === kind && item.date <= today);
+    const dated = records.filter(({ kind, date }) => kind === "contractPeriod" && date <= today);
+    const currentPeriod = dated.find(({ values }) => !values.end || values.end >= today);
+    const legacyStart = profile.snapshot?.dateOnPost === undefined ? member.dateOnPost : profile.snapshot.dateOnPost;
+    const showDatedContract = currentPeriod || !canUseLegacyContract(dated[0], legacyStart && toLocalDateKey(legacyStart));
+    const forfait = records.find((item) => item.kind === "dayForfait" && item.date <= today && item.values.end >= today);
+    const annual = active("annual");
+    const regimes = {
+      extra: /^extra$/i.test(profile.employment?.contractType || "") || records.some(({ kind }) => kind === "extraEngagement"),
+      dayForfait: forfait?.date || null,
+      pastDayForfait: records.some(({ kind, values: item }) => kind === "dayForfait" && item.end < today),
+      annual: annual?.values.target && annualPeriod(annual).end >= today ? annual.date : null,
+      restRule: active("restRule")?.date || null,
+      hours: Object.hasOwn(values, "counterEnd"),
+    };
+    const list = (key, label, unit) => ({ key, label, unit, value: values[key] ?? null });
+    const balances = [
+      list("leaveAvailable", "Congés payés disponibles", "days"),
+      ...(regimes.hours ? [list("counterEnd", "Compteur d’heures", "minutes"), list("recoveryBalance", "Repos à récupérer", "minutes")] : []),
+      ...(regimes.annual ? [list("annualRemaining", "Heures restant dans le cycle annuel", "minutes")] : []),
+      ...(regimes.dayForfait ? [list("dayForfaitRemaining", "Jours restant au forfait", "days")] : []),
+      ...Object.entries(restCounters).flatMap(([kind, [label, unit]]) => {
+        const key = `rest:${kind}:balance`;
+        return Object.hasOwn(values, key) ? [list(key, label, unit === "j" ? "days" : "hours")] : [];
+      }),
+    ];
+    res.set("Cache-Control", "private, no-store");
+    return res.json({ balances, regimes, currentContract: showDatedContract ? {
+      date: currentPeriod?.date ?? null, type: currentPeriod?.values.contractType ?? null,
+      weeklyHours: values.weeklyHours ?? null,
+    } : null, remuneration: {
+      hourlyRate: values.hourlyRate ?? null, grossSalary: values.grossSalary ?? null, monthlyHours: values.monthlyHours ?? null,
+    }, history: records.filter(({ kind }) => ["contractPeriod", "amendment"].includes(kind)) });
+  } catch (error) {
+    return next(error);
+  }
+});
 router.post(`${reportPath}/export/excel`, authenticateToken, requirePersonnelReportAccess, personnelReportHandler(true));
 for (const [action, handler] of [["preview", previewLeaveBackfill], ["apply", applyLeaveBackfill]]) {
   router.post(`${reportPath}/leave-backfill/${action}`, authenticateToken, requirePersonnelReportAccess, async (req, res, next) => {
@@ -456,7 +511,8 @@ router.get(`${reportPath}/planning-targets`, authenticateToken, requirePersonnel
       EmployeeModel.find(workforceRoster(restaurantId, req.personnelReportRestaurant))
         .select("dateOnPost +historicalImport restaurantProfiles._id restaurantProfiles.restaurant restaurantProfiles.snapshot.dateOnPost restaurantProfiles.employment").lean(),
       PersonnelReportInput.find({ restaurant: restaurantId, $or: [
-        { kind: "contract" }, { kind: "overtime", date: { $lte: from } }, { kind: "amendment", date: { $lte: to } },
+        { kind: "contract" }, { kind: "overtime", date: { $lte: from } },
+        { kind: { $in: ["amendment", "contractPeriod"] }, date: { $lte: to } },
         { kind: "hoursRules", date: { $lte: from } }, { kind: "annual", date: { $lte: to } },
         { kind: "dayForfait", date: { $lte: to }, "values.end": { $gte: from } },
         { kind: "extraEngagement", date: { $lte: to }, "values.end": { $gte: from } },
@@ -478,28 +534,33 @@ router.get(`${reportPath}/planning-targets`, authenticateToken, requirePersonnel
       const start = scoped === undefined ? employee.dateOnPost : scoped;
       const contractStart = start && toLocalDateKey(start);
       const contractEnd = info?.contract?.contractEnd;
-      const weeklyHours = effectiveContract(amendments, base, to) || null;
-      const isExtra = employment?.contractType?.trim().toLowerCase() === "extra";
+      const contract = Object.fromEntries(Object.entries(info?.contract || {}).filter(([field]) =>
+        !info.contractEffectiveDates?.[field] || info.contractEffectiveDates[field] <= from));
+      const periods = info?.contractPeriod || [];
+      const contractAt = contractualSchedule(periods, amendments, { start: contractStart, end: contractEnd, weeklyHours: base,
+        hourlyRate: contract.hourlyRate, monthlyHours: contract.monthlyContractHours });
+      const weeklyHours = contractAt(to)?.weeklyHours || null;
+      const isExtra = !periods.length && employment?.contractType?.trim().toLowerCase() === "extra";
       const hasVacation = Boolean(info?.extraEngagement?.length);
       const isDayForfait = Boolean(info?.dayForfait?.length);
       const hasAnnualCycle = info?.annual?.some((record) => {
         const period = annualPeriod(record);
         return period.target && period.initialized <= to && period.end >= from;
       });
-      const canEstimate = employerChargesPercent !== null && contractStart && contractStart <= from && (!contractEnd || contractEnd >= to) &&
+      const canEstimate = employerChargesPercent !== null && Boolean(contractAt(from)?.start) &&
         !employee.historicalImport && !isExtra && !hasVacation && !hasAnnualCycle && !isDayForfait &&
-        ["week", "month"].includes(employment?.contractualUnit);
-      const contract = canEstimate && Object.fromEntries(Object.entries(info?.contract || {}).filter(([field]) =>
-        !info.contractEffectiveDates?.[field] || info.contractEffectiveDates[field] <= from));
+        (periods.length || ["week", "month"].includes(employment?.contractualUnit));
       const hourlyCosts = new Set();
-      if (contract) {
+      if (canEstimate) {
         for (let date = from; date <= to; date = addDaysToDateKey(date, 1)) {
-          const hourlyRate = effectiveContract(amendments, contract.hourlyRate, date, "hourlyRate");
-          hourlyCosts.add(planningHourlyCost({ ...contract, hourlyRate }, employerChargesPercent));
+          const active = contractAt(date);
+          hourlyCosts.add(active ? planningHourlyCost(periods.length ? { ...active, monthlyContractHours: active.monthlyHours }
+            : { ...contract, hourlyRate: active.hourlyRate },
+            employerChargesPercent) : null);
         }
       }
       targets[String(employee._id)] = {
-        minutes: isDayForfait || isExtra ? null : planningContractTarget({ from, base, start: contractStart || null, end: contractEnd, amendments, weekdays }),
+        minutes: isDayForfait || isExtra ? null : planningContractTarget({ from, contractAt, weekdays }),
         weeklyHours: isDayForfait ? null : weeklyHours,
         isDayForfait,
         hasCounter: isDayForfait || Boolean((hourCounter?.start && hourCounter.start <= from && weeklyHours > 0 &&
@@ -540,7 +601,11 @@ async function reportInputHandler(req, res, next) {
         }
       }
     }
-    const id = `${restaurantId}:${profile || "restaurant"}:${kind}:${date}`;
+    const slot = kind === "extraEngagement" ? req.query.slot ?? "1" : "1";
+    if (typeof slot !== "string" || !/^(?:[1-9]|1[0-2])$/.test(slot)) {
+      return res.status(400).json({ message: "Vérifiez le numéro de vacation." });
+    }
+    const id = `${restaurantId}:${profile || "restaurant"}:${kind}:${date}${slot === "1" ? "" : `:${slot}`}`;
     if (req.method === "GET") {
       if (kind === "leave" && req.query.latest === "true") {
         const latest = await PersonnelReportInput.findOne({ restaurant: restaurantId, employee: employeeId, profile, kind })
@@ -588,6 +653,19 @@ async function reportInputHandler(req, res, next) {
         restaurantProfiles: { $elemMatch: { _id: profile, restaurant: restaurantId, archivedAt: null } },
       }, { $inc: { __v: 1 } }, { session });
       if (!active.matchedCount) return null;
+      if (kind === "extraEngagement" && await PersonnelReportInput.exists({ restaurant: restaurantId, profile, kind,
+        date, _id: { $ne: id }, "values.reference": values.reference }).session(session)) {
+        throw new HrConfigurationError("Cette référence de vacation est déjà utilisée pour cette date.", 422);
+      }
+      if (kind === "contractPeriod") {
+        const conflict = { restaurant: restaurantId, profile, kind, _id: { $ne: id },
+          ...(values.end && { date: { $lte: values.end } }),
+          $or: [{ "values.end": null }, { "values.end": { $gte: date } }],
+        };
+        if (await PersonnelReportInput.exists(conflict).session(session)) {
+          throw new HrConfigurationError("Les périodes de contrat se chevauchent. Renseignez la fin du contrat précédent, puis ajoutez le suivant.", 422);
+        }
+      }
       if (kind === "dayForfait") {
         const scope = { restaurant: restaurantId, profile };
         if (await PersonnelReportInput.exists({ ...scope, kind, _id: { $ne: id },

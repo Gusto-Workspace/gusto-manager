@@ -218,7 +218,7 @@ function ReportTable({ report, open, toggle, onEdit, owner }) {
           </tr>
         </thead>
         <tbody>
-          {report.rows.map(({ employee, values, weeklyHours, weekStatus, former, provisional, mealDays = [], leaveStatus, notes = [] }, index) => (
+          {report.rows.map(({ employee, values, weeklyHours, weekStatus, former, provisional, mealDays = [], leaveStatus, notes = [], contractRates = [] }, index) => (
             <tr key={employee.id} className="group odd:bg-white even:bg-[#f6f9fe] hover:bg-[#edf4ff]">
               <th scope="row" className={`${identityCell} z-[5] max-w-[13rem] border-b border-[#e5ebf6] py-2.5 font-semibold group-hover:bg-[#edf4ff] ${index % 2 ? "bg-[#f6f9fe]" : "bg-white"}`}>
                 <div className="flex items-center gap-2">
@@ -236,6 +236,13 @@ function ReportTable({ report, open, toggle, onEdit, owner }) {
                         {values.weeklyHours != null && <span className="rounded bg-[#e8effb] px-1.5 text-[10px] font-semibold text-[#244b95]">{formatReportValue(values.weeklyHours, "hours")}</span>}
                       </span>
                     )}
+                    {contractRates.length > 0 && <details className="mt-1 text-xs font-normal">
+                      <summary className="cursor-pointer font-medium text-blue">Conditions par période</summary>
+                      <ul className="grid gap-1 pt-1">{contractRates.map(({ from, to, hourlyRate, weeklyHours, contractType }) =>
+                        <li key={from}>{[formatReportValue(from, "date"), formatReportValue(to, "date"),
+                          contractType, weeklyHours != null && `${formatReportValue(weeklyHours, "hours")}/sem.`,
+                          hourlyRate != null && `${formatReportValue(hourlyRate, "number")} €/h`].filter(Boolean).join(" · ")}</li>)}</ul>
+                    </details>}
                     {notes.length > 0 && <details className="mt-1 text-xs font-normal">
                       <summary className="cursor-pointer font-medium text-blue">À vérifier</summary>
                       <ul className="grid gap-1 pt-1">{notes.map(({ section, date, sessionId, message }) => {

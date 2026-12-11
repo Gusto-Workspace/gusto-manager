@@ -7,7 +7,7 @@ const Input = require("../../models/personnel-report-input.model");
 const Import = require("../../models/hr-configuration-import.model");
 const { addDaysToDateKey, isValidDateKey, toLocalDateKey } = require("./time-clock.service");
 const { validateValues } = require("./personnel-report-pay.service");
-const { overtimePlanningFields, overtimePlanningField } = require("./personnel-report-rule-dates.service");
+const { optionalOvertimeFields, overtimePlanningField } = require("./personnel-report-rule-dates.service");
 const { FORMAT, VERSION, kinds, disabledRules, HrConfigurationError, readHrConfiguration, portableValues, storageDate, confirmRule } = require("./hr-configuration-format.service");
 
 const audience = "gusto-hr-configuration";
@@ -48,7 +48,7 @@ function describeValues(kind, item, records = []) {
   if (!item) return null;
   if (kind !== "overtime") return portableValues(kind, item.values);
   const versions = records.filter((row) => row.kind === "overtime");
-  const inherited = overtimePlanningFields.map((field) => [field, overtimePlanningField(versions, field, item.date)]);
+  const inherited = optionalOvertimeFields.map((field) => [field, overtimePlanningField(versions, field, item.date)]);
   return portableValues(kind, { ...item.values, ...Object.fromEntries(inherited.filter(([, value]) => value !== undefined)) });
 }
 
@@ -125,7 +125,7 @@ function compareRules(configuration, effects, records) {
       rule = { ...rule, values: { ...rule.values, takenCriteria: previous.takenCriteria } };
     }
     if (kind === "overtime" && rule.values && previous) {
-      const inherited = overtimePlanningFields.filter((field) => Object.hasOwn(previous, field) && !Object.hasOwn(rule.values, field));
+      const inherited = optionalOvertimeFields.filter((field) => Object.hasOwn(previous, field) && !Object.hasOwn(rule.values, field));
       rule = { ...rule, values: { ...Object.fromEntries(inherited.map((field) => [field, previous[field]])), ...rule.values } };
     }
     if (kind === "absenceRules" && rule.preserveUnspecified &&

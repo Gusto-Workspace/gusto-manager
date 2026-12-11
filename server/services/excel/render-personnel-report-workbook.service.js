@@ -248,9 +248,9 @@ function appendEmployeeSheet(sheet, report, item, items, premiums, specialHeader
   }
   if (item.declaredDays?.length) {
     sheet.rows.push(line([]), title("Déclarations du forfait en jours"),
-      header(["Date", "Travaillé (j)", "Absence (j)", "Repos (j)", "Qualification du repos"]));
-    for (const { date, values: { worked, absent, rest, restType } } of item.declaredDays) {
-      sheet.rows.push(line([dateCell(date), numberCell(worked), numberCell(absent), numberCell(rest), forfaitRestTypes[restType]]));
+      header(["Date", "Travaillé (j)", "Absence (j)", "Repos (j)", "Qualification du repos", "Observation sur la charge de travail"]));
+    for (const { date, values: { worked, absent, rest, restType, workloadNote } } of item.declaredDays) {
+      sheet.rows.push(line([dateCell(date), numberCell(worked), numberCell(absent), numberCell(rest), forfaitRestTypes[restType], workloadNote]));
     }
   }
   if (item.extraEngagements?.length) {
@@ -261,9 +261,12 @@ function appendEmployeeSheet(sheet, report, item, items, premiums, specialHeader
     }
   }
   if (item.contractRates?.length) {
-    sheet.rows.push(line([]), title("Taux horaires contractuels"), header(["Du", "Au", "Taux horaire brut contractuel (€)"]));
-    for (const { from, to, hourlyRate } of item.contractRates) {
-      sheet.rows.push(line([dateCell(from), dateCell(to), numberCell(hourlyRate)]));
+    const dated = item.contractRates.some(({ contractType }) => contractType);
+    sheet.rows.push(line([]), title(dated ? "Contrats et avenants de la période" : "Taux horaires contractuels"),
+      header(["Du", "Au", "Taux horaire brut contractuel (€)", ...(dated ? ["Contrat", "Volume hebdomadaire (h)", "Volume mensualisé (h)"] : [])]));
+    for (const { from, to, hourlyRate, contractType, weeklyHours, monthlyHours } of item.contractRates) {
+      sheet.rows.push(line([dateCell(from), dateCell(to), numberCell(hourlyRate),
+        ...(dated ? [contractType, numberCell(weeklyHours), numberCell(monthlyHours)] : [])]));
     }
   }
 }
@@ -298,9 +301,9 @@ function buildDetails(report) {
     const items = [];
     const lateByShift = new Map((item.tardiness || []).map((record) => [record.shiftId, record]));
     const displayedLate = new Set();
-    const collect = ({ date, type, subject, start, end, pause, note, worked, workedDay, late, payer, absenceMinutes, amendment, change, premium, meal, volume, source, origin }) => {
+    const collect = ({ date, type, subject, start, end, pause, note, worked, workedDay, late, payer, absenceMinutes, amendment, change, premium, meal, volume, source, origin, contractType }) => {
       items.push({ date, start, cells: [employee.firstname, employee.lastname, values.payrollCode,
-        values.contractType, numberCell(volume ?? values.weeklyHours ?? values.monthlyHours),
+        contractType === undefined ? values.contractType : contractType, numberCell(contractType === null ? null : volume ?? values.weeklyHours ?? values.monthlyHours),
         volume || values.weeklyHours ? "h / semaine" : values.monthlyHours ? "h / mois" : null,
         item.establishment || report.restaurant, week(date), dateCell(date), type, subject, report.restaurant,
         timeCell(start), timeCell(end), hours(pause), hours(late), note, hours(worked), numberCell(workedDay),
@@ -334,7 +337,7 @@ function buildDetails(report) {
           start: timings.startAt, end: timings.endAt, pause: timings.breakMinutes, late: lateness?.minutes,
           note: details, worked: timings.workedMinutes, workedDay: 1 / worked.length,
           premium: day.premium?.shiftPremiums?.[id],
-          meal: index === worked.length - 1 ? mealsByDate.get(day.date) : null, volume: day.volume, source, origin });
+          meal: index === worked.length - 1 ? mealsByDate.get(day.date) : null, volume: day.volume, contractType: day.contractType, source, origin });
       });
       if (worked.length) mealsByDate.delete(day.date);
     }

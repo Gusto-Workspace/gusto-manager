@@ -194,6 +194,15 @@ test("direct settings ignore draft records, preserve a legacy future rule and ex
   const reportPath = `/restaurants/${restaurant}/employees/reports`;
   const get = async () => (await call(settingsPath)).json();
   const download = (period = { from: today, to: today }) => call(reportPath + "/export/excel", "POST", period);
+  const filePath = `${reportPath}/profile/${employee}`;
+  const bareProfile = await call(filePath);
+  assert.equal(bareProfile.status, 200);
+  const bare = await bareProfile.json();
+  assert.deepEqual(bare.history, []);
+  assert.deepEqual(bare.regimes, { extra: false, annual: null, dayForfait: null, pastDayForfait: false, restRule: null, hours: false });
+  assert.equal(bare.currentContract, null);
+  assert.equal(bare.balances.find(({ key }) => key === "leaveAvailable").value, null);
+  assert.equal((await call(`/restaurants/${other}/employees/reports/profile/${employee}`)).status, 403);
   assert.equal((await get()).rules.rules, null);
   assert.deepEqual((await get()).rules.clockRules, defaultClockRules);
   assert.equal((await call(`/restaurants/${other}/hr-configuration`)).status, 403);
@@ -246,6 +255,26 @@ test("direct settings ignore draft records, preserve a legacy future rule and ex
   assert.equal((await call(dayInput("extraEngagement", vacationDate), "PUT", { revision: 0, values: vacation })).status, 200);
   const vacationWorkbook = parseXlsxSheets(Buffer.from(await (await download({ from: vacationDate, to: vacationDate })).arrayBuffer()));
   assert.ok(vacationWorkbook[1].rows.flat().includes(11));
+  const secondVacationPath = dayInput("extraEngagement", vacationDate) + "?slot=2";
+  assert.equal((await call(secondVacationPath, "PUT", { revision: 0,
+    values: { ...vacation, reference: "Seconde vacation", gross: 90 } })).status, 200);
+  assert.deepEqual((await (await call(secondVacationPath)).json()).values.gross, 90);
+  const vacationDay = await (await call(reportPath + `?from=${vacationDate}&to=${vacationDate}`)).json();
+  assert.equal(vacationDay.rows[0].values.extraEngagements, 2);
+  assert.equal(vacationDay.rows[0].values.extraLeaveIndemnity, 20);
+  const firstContract = { contractType: "CDD", end: local.minus({ days: 1 }).toISODate(), weeklyHours: 30, hourlyRate: 15 };
+  assert.equal((await call(dayInput("contractPeriod", local.minus({ days: 10 }).toISODate()), "PUT", { revision: 0, values: firstContract })).status, 200);
+  assert.equal((await call(dayInput("contractPeriod", local.minus({ days: 1 }).toISODate()), "PUT", {
+    revision: 0, values: { ...firstContract, end: null, contractType: "CDI" },
+  })).status, 422);
+  const payrollProfile = await (await call(filePath)).json();
+  assert.equal(payrollProfile.history.find(({ kind }) => kind === "contractPeriod").values.weeklyHours, 30);
+  assert.deepEqual(payrollProfile.currentContract, { date: null, type: null, weeklyHours: null });
+  assert.equal(payrollProfile.regimes.dayForfait, today);
+  assert.equal(payrollProfile.regimes.extra, true);
+  assert.equal(payrollProfile.balances.find(({ key }) => key === "rest:rttDays:balance").value, 2.5);
+  await Employee.collection.updateOne({ _id: employee }, { $set: { "restaurantProfiles.0.snapshot.dateOnPost": local.toJSDate() } });
+  assert.equal((await (await call(filePath)).json()).currentContract, null);
 
   await Input.collection.insertOne({ _id: `${restaurant}:restaurant:rules:${future}`, restaurant, kind: "rules", date: future,
     values: { ...meal, quantity: 3 }, revision: 1, updatedBy: "old-admin" });
