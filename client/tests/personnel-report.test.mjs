@@ -10,7 +10,6 @@ test("month navigation follows the calendar, and custom ranges preserve their le
   assert.equal(isReportPeriod("2026-02-30", "2026-03-05"), false);
   assert.equal(isReportPeriod("2026-01-01", "2026-04-05"), false);
 });
-
 test("repli replaces the detail columns with their actual summary, and unknown values stay distinct from zero", () => {
   const summary = { key: "planned" };
   const detail = [{ key: "gross" }, { key: "paid" }];

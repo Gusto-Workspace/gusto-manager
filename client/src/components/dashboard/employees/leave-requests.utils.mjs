@@ -8,6 +8,11 @@ export const leaveDurations = {
   full: "Journée entière", morning: "Demi-journée · matin",
   afternoon: "Demi-journée · après-midi", custom: "Horaires personnalisés",
 };
+
+export function visibleLeaveRequests(requests, pages) {
+  const items = requests.slice(0, Math.max(1, pages) * 20);
+  return { items, remaining: requests.length - items.length };
+}
 const dateFormat = new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium", timeZone: "Europe/Paris" });
 const timeFormat = new Intl.DateTimeFormat("fr-FR", { timeStyle: "short", timeZone: "Europe/Paris" });
 const instant = (value) => value && Number.isFinite(+new Date(value)) ? new Date(value) : null;

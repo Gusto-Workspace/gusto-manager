@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import axios from "axios";
+import { getClockPairingCode } from "../src/components/dashboard/time-clock/time-clock.utils.js";
 import {
   getFailedPunchesForRestaurant,
   getPendingPunchCountForRestaurant,
@@ -9,6 +10,11 @@ import {
 } from "../src/components/dashboard/time-clock/time-clock.offline.js";
 
 const employee = { id: "employee-a", firstname: "Alex", lastname: "Fictif" };
+test("pairing accepts a copied association link or a standalone code", () => {
+  assert.equal(getClockPairingCode("https://example.test/dashboard/webapp/time-clock#association=abc_123"), "abc_123");
+  assert.equal(getClockPairingCode(" abc_123 "), "abc_123");
+  assert.equal(getClockPairingCode("https://example.test/dashboard/webapp/time-clock"), "");
+});
 const date = "2026-11-19";
 const punch = (action, time, suffix, employeeId = employee.id) => ({
   action,

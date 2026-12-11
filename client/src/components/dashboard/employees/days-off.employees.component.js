@@ -2,7 +2,7 @@ import Link from "next/link";
 import { useRouter } from "next/router";
 import { useContext, useEffect, useState } from "react";
 import axios from "axios";
-import { CalendarDays, ChevronRight, Search } from "lucide-react";
+import { CalendarDays, ChevronRight, LoaderCircle, Search } from "lucide-react";
 import { useTranslation } from "next-i18next";
 import frenchPlanning from "../../../../public/locales/fr/planning.json";
 import { GlobalContext } from "@/contexts/global.context";
@@ -12,9 +12,10 @@ import { getAuthConfig } from "../time-clock/time-clock.utils";
 import { employeeDirectoryEntry, employeeProfile, directoryPath } from "./employee-directory.utils.mjs";
 import { EmployeeAvatar } from "./list.employees.component";
 import { isLeaveShiftRecord, parisPlanningTime } from "./planning-grid.utils.mjs";
+import useAbsenceOptions from "./use-absence-options";
 import {
   conflictKey, filterLeaveRequests, leaveDateKey, leaveDateLabel, leaveDuration,
-  leaveDurations, leaveFormInterval, leavePeriod, leaveStatuses, plannedLeaveDuration, requestCreationTime,
+  leaveDurations, leaveFormInterval, leavePeriod, leaveStatuses, plannedLeaveDuration, requestCreationTime, visibleLeaveRequests,
 } from "./leave-requests.utils.mjs";
 
 const planningPath = `${directoryPath}/planning`;
@@ -34,7 +35,7 @@ function StatusBadge({ status, administrative }) {
   </span>;
 }
 
-export function LeaveForm({ entry, people, categoryLabel, categories, selectedEmployeeId, endpoint, onSaved, onClose, personal = false }) {
+export function LeaveForm({ entry, people, categoryLabel, restaurantId, selectedEmployeeId, endpoint, onSaved, onClose, personal = false }) {
   const [form, setForm] = useState(() => {
     const request = entry.request;
     const today = leaveDateKey(new Date());
@@ -53,6 +54,17 @@ export function LeaveForm({ entry, people, categoryLabel, categories, selectedEm
   const [error, setError] = useState("");
   const absence = entry.mode === "absence";
   const edit = Boolean(entry.request);
+  const options = useAbsenceOptions(restaurantId, personal);
+  const [showOptionsLoading, setShowOptionsLoading] = useState(false);
+  const optionsLoading = !options.types && !options.error;
+  useEffect(() => {
+    setShowOptionsLoading(false);
+    if (!optionsLoading) return;
+    const timer = setTimeout(() => setShowOptionsLoading(true), 1000);
+    return () => clearTimeout(timer);
+  }, [optionsLoading]);
+  const previousType = entry.request?.absenceType;
+  const categories = [...new Set([...(options.types || []), ...(previousType ? [previousType] : [])])];
   const person = people.find(({ id }) => id === form.employeeId);
   const interval = leaveFormInterval(form);
   const shifts = person?.shifts || [];
@@ -71,7 +83,7 @@ export function LeaveForm({ entry, people, categoryLabel, categories, selectedEm
 
   async function submit(event) {
     event.preventDefault();
-    if (!person || !interval || busy) return;
+    if (!person || !interval || !options.types || busy) return;
     setBusy(true);
     setError("");
     const baseUrl = endpoint(person.id, absence ? "shifts" : "leave-requests");
@@ -81,7 +93,7 @@ export function LeaveForm({ entry, people, categoryLabel, categories, selectedEm
     } : form;
     try {
       const { data } = await axios[edit ? "put" : "post"](
-        edit ? `${baseUrl}/${entry.request._id}` : baseUrl, payload, getAuthConfig(),
+        edit ? `${baseUrl}/${entry.request._id}` : baseUrl, payload, getAuthConfig(personal ? { params: { scope: "personal" } } : {}),
       );
       onSaved(person.id, data, absence ? "Absence enregistrée dans le planning." : edit ? "Demande modifiée." : "Demande enregistrée.");
     } catch (failure) {
@@ -91,11 +103,8 @@ export function LeaveForm({ entry, people, categoryLabel, categories, selectedEm
   }
 
   return (
-    <ClockDialog title={edit ? absence ? "Modifier l’absence" : "Modifier la demande" : absence ? "Enregistrer une absence" : "Nouvelle demande de congé"} onClose={() => { if (!busy) onClose(); }}>
+    <ClockDialog title={edit ? absence ? "Modifier l’absence" : "Modifier la demande" : absence ? "Enregistrer une absence" : "Nouvelle demande d’absence"} onClose={() => { if (!busy) onClose(); }}>
       <form onSubmit={submit} className="grid gap-4">
-        {!edit && !absence && <p className="rounded-lg bg-lightGrey px-3 py-2 text-sm text-darkBlue/80">
-          La demande est créée avec le statut En attente. Elle sera ajoutée au planning après approbation.
-        </p>}
         <fieldset disabled={busy} className="grid gap-3 midTablet:grid-cols-2">
           {!personal && <label className="grid gap-1 text-sm font-semibold">
             Salarié
@@ -106,11 +115,19 @@ export function LeaveForm({ entry, people, categoryLabel, categories, selectedEm
           </label>}
           <label className="grid gap-1 text-sm font-semibold">
             Type d’absence
-            <select className={control} value={form.absenceType} onChange={(event) => change("absenceType", event.target.value)}>
-              <option value="">Non précisé</option>
-              {categories.map((category) => <option key={category} value={category}>{categoryLabel(category)}</option>)}
-            </select>
+            <span className="relative flex min-w-0">
+              <select className={`${control} w-full`} disabled={!options.types} value={form.absenceType} onChange={(event) => change("absenceType", event.target.value)}>
+                <option value="">Non précisé</option>
+                {categories.map((category) => <option key={category} value={category}>{categoryLabel(category)}</option>)}
+              </select>
+              {optionsLoading && showOptionsLoading && <span role="status" className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 text-darkBlue/60">
+                <LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                <span className="sr-only">Chargement des motifs…</span>
+              </span>}
+            </span>
           </label>
+          {!options.types && options.error && <button type="button" className="text-left text-sm text-blue underline"
+            onClick={options.retry}>Réessayer de charger les motifs</button>}
           <label className="grid gap-1 text-sm font-semibold midTablet:col-span-2">
             Durée
             <select className={control} value={form.type} onChange={(event) => change("type", event.target.value)}>
@@ -142,7 +159,7 @@ export function LeaveForm({ entry, people, categoryLabel, categories, selectedEm
         {error && <p role="alert" className="rounded-lg bg-[#fff0ed] p-3 text-sm text-[#943d34]">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className={button} disabled={busy} onClick={onClose}>Fermer</button>
-          <button type="submit" disabled={!person || !interval || busy || (absence && collisions.length > 0)} className={primary}>
+          <button type="submit" disabled={!person || !interval || !options.types || busy || (absence && collisions.length > 0)} className={primary}>
             {busy ? "Enregistrement…" : absence ? "Enregistrer l’absence" : edit ? "Enregistrer les changements" : "Créer la demande"}
           </button>
         </div>
@@ -284,6 +301,7 @@ export default function DaysOffEmployeesComponent() {
   const router = useRouter();
   const [filters, setFilters] = useState(blankFilters);
   const [mode, setMode] = useState("requests");
+  const [pages, setPages] = useState(1);
   const [dialog, setDialog] = useState(null);
   const [notice, setNotice] = useState("");
   const storageKey = `gusto:leave-requests:${restaurantContext.userConnected.id}:${restaurantId}`;
@@ -298,6 +316,7 @@ export default function DaysOffEmployeesComponent() {
   function filter(patch) {
     const next = { ...filters, ...patch };
     setFilters(next);
+    setPages(1);
     try { sessionStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Filters stay active in memory. */ }
   }
 
@@ -314,6 +333,7 @@ export default function DaysOffEmployeesComponent() {
   }).sort((a, b) => a.name.localeCompare(b.name, "fr"));
   const employeeId = (!router.query.restaurantId || router.query.restaurantId === restaurantId) && typeof router.query.employeeId === "string"
     ? router.query.employeeId : "";
+  useEffect(() => { setPages(1); }, [employeeId, restaurantId]);
   const selectedPerson = people.find(({ id }) => id === employeeId);
   const requested = people.flatMap((person) => person.requests.map((request) => ({ person, request })))
     .sort((a, b) => requestCreationTime(b.request) - requestCreationTime(a.request));
@@ -326,6 +346,7 @@ export default function DaysOffEmployeesComponent() {
   const filteredRequests = invalidPeriod ? [] : filterLeaveRequests(requested, filterValues);
   const records = mode === "planned" ? (invalidPeriod ? [] : filterLeaveRequests(planned, filterValues))
     : filteredRequests.filter(({ request }) => !filters.status || request.status === filters.status);
+  const visible = mode === "requests" ? visibleLeaveRequests(records, pages) : { items: records, remaining: 0 };
   const endpoint = (id, resource) => `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/employees/${id}/${resource}`;
   const dialogItem = dialog?.kind === "detail" && (dialog.planned ? planned : requested).find(({ request }) => String(request._id) === dialog.id);
   const deepLink = typeof router.query.requestId === "string" && (!router.query.restaurantId || router.query.restaurantId === restaurantId) ? router.query.requestId : "";
@@ -387,7 +408,7 @@ export default function DaysOffEmployeesComponent() {
       {notice && <p role="status" className="rounded-lg bg-[#e1f3e9] px-3 py-2 text-sm text-[#146144]">{notice}</p>}
       <nav aria-label="Vues des congés" className="flex gap-3 border-b border-darkBlue/10">
         {[["requests", "Demandes de congés"], ["planned", "Absences au planning"]].map(([key, label]) =>
-          <button key={key} type="button" aria-current={mode === key ? "page" : undefined} onClick={() => setMode(key)}
+          <button key={key} type="button" aria-current={mode === key ? "page" : undefined} onClick={() => { setMode(key); setPages(1); }}
             className={`-mb-px min-h-11 border-b-2 px-2 text-sm font-semibold ${mode === key ? "border-blue text-blue" : "border-[transparent] text-darkBlue/70"}`}>{label}</button>)}
       </nav>
       <div className="min-w-0 rounded-xl border border-darkBlue/10 bg-white">
@@ -425,7 +446,7 @@ export default function DaysOffEmployeesComponent() {
                   <th scope="col" className="whitespace-nowrap px-3 py-3" key={label}>{label}</th>)}
               </tr></thead>
               <tbody>
-                {records.map((item) => {
+                {visible.items.map((item) => {
                   const { person, request } = item;
                   const decision = [...(request.history || [])].reverse().find(({ action }) => action === "decision");
                   return <tr className="border-t border-darkBlue/10 hover:bg-lightGrey/50" key={`${person.id}:${request._id}`}>
@@ -444,8 +465,11 @@ export default function DaysOffEmployeesComponent() {
         ) : <p className="border-t border-darkBlue/10 px-4 py-9 text-center text-sm text-darkBlue/70">
           {mode === "requests" ? "Aucune demande de congé pour cette sélection." : "Aucune absence au planning pour cette sélection."}
         </p>}
+        {visible.remaining > 0 && !invalidPeriod && <div className="flex justify-center border-t border-darkBlue/10 p-3">
+          <button type="button" className={button} onClick={() => setPages((value) => value + 1)}>Voir plus ({visible.remaining} restante{visible.remaining > 1 ? "s" : ""})</button>
+        </div>}
       </div>
-      {dialog?.kind === "form" && <LeaveForm entry={dialog} people={people} categoryLabel={categoryLabel} categories={categories}
+      {dialog?.kind === "form" && <LeaveForm entry={dialog} people={people} categoryLabel={categoryLabel} restaurantId={restaurantId}
         selectedEmployeeId={selectedPerson?.id} endpoint={endpoint} onSaved={save} onClose={closeDialog} />}
       {dialogItem && <LeaveDetail key={dialog.id} item={dialogItem} restaurantName={restaurant.name} categoryLabel={categoryLabel}
         endpoint={endpoint} onSaved={save} onClose={closeDialog} onEdit={() => setDialog({

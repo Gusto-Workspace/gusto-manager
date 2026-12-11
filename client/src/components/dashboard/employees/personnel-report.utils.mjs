@@ -43,6 +43,16 @@ export function formatReportWeek({ from, to }) {
   return `${shortDateFormatter.format(day(from))} – ${shortDateFormatter.format(day(to))}`;
 }
 
+const weekSliceDate = new Intl.DateTimeFormat("fr-FR", { day: "numeric", month: "long", timeZone: "UTC" });
+
+export function formatReportWeekSlice(from, to) {
+  const end = weekSliceDate.format(day(to)).replace(/^1 /, "1er ");
+  if (from === to) return `Le ${end}`;
+  const start = weekSliceDate.format(day(from)).replace(/^1 /, "1er ");
+  if (from.slice(0, 7) === to.slice(0, 7)) return `Du ${start.split(" ")[0]} au ${end}`;
+  return `Du ${start} au ${end}`;
+}
+
 export function leaveCycleRanges(date, month) {
   if (!date || !Number.isInteger(month) || month < 1 || month > 12) return null;
   const [year, selected] = date.split("-").map(Number);
@@ -96,10 +106,10 @@ export function weeklyReportPresentation(hours, status) {
     usedForBands,
     different: hours?.retainedWeek != null && usedForBands != null && hours.retainedWeek !== usedForBands,
     reason: status?.overlap ? "Horaires rémunérés qui se chevauchent"
-      : status?.partialPeriod ? "Fin de semaine hors de la période affichée"
-        : status?.needsValidation ? "Pointages manquants ou à valider"
-          : breakdown?.needsReview ? "Volume du temps partiel à vérifier"
-            : source && status?.missingContract ? "Contrat ou volume hebdomadaire à renseigner" : null,
+      : status?.needsValidation ? "Pointages manquants ou à valider"
+        : breakdown?.needsReview ? "Volume du temps partiel à vérifier"
+          : source && status?.missingContractVolume ? "Volume hebdomadaire du contrat à renseigner"
+            : source && status?.missingContractStart ? "Date de début du contrat à renseigner" : null,
   };
 }
 export const reportGroupLabels = {
@@ -112,7 +122,7 @@ export const reportGroupLabels = {
 const reportLabels = {
   payrollCode: "Matricule de paie", contractType: "Type de contrat", post: "Poste",
   contractStart: "Début du contrat", contractEnd: "Fin du contrat", archiveNote: "Note sur le contrat",
-  monthlyHours: "Heures mensuelles déclarées pour la paie (h)", hourlyRate: "Taux horaire brut de base (€)", grossSalary: "Salaire mensuel brut (€)",
+  monthlyHours: "Volume contractuel mensualisé (h)", grossSalary: "Salaire mensuel brut (€)",
   planned: "Heures prévues après pause", draft: "Dont planning non publié", plannedBreak: "Pauses planifiées (h)",
   referencePause: "Pauses des services retenus (h)", gross: "Heures pointées avant pause", clockBreak: "Pauses pointées",
   worked: "Heures pointées après pause", paidBreak: "Pauses déduites", paid: "Heures retenues pour la paie",
@@ -124,7 +134,7 @@ const reportLabels = {
   counterChanges: "Effet des mouvements manuels (h)", recoveryBalance: "Repos compensateur restant (h)",
   absenceCount: "Nombre d’absences", absenceDays: "Durée en jours calendaires", absenceMinutes: "Durée des absences à horaires (h)",
   late: "Retard constaté", bonus: "Primes à ajouter (€)", advance: "Avances à déduire (€)",
-  mealsDue: "Repas dus (nombre)", benefits: "Repas pris sur place (nombre)", compensation: "Repas à indemniser (nombre)",
+  mealsDue: "Repas dus (nombre)", mealsProposed: "Repas proposés (nombre)", benefits: "Repas pris sur place (nombre)", compensation: "Repas à indemniser (nombre)",
   transport: "Transport (€)", mealTickets: "Titres-restaurant (nombre)", basket: "Prime panier mensuelle (€)",
   previousAcquired: "Période précédente (N−1) · Jours acquis", previousUsed: "Période précédente (N−1) · Jours pris",
   previousBalance: "Période précédente (N−1) · Jours restants", currentAcquired: "Période en cours (N) · Jours acquis",
@@ -141,7 +151,8 @@ const reportHints = {
   normalHours: "Part du dépassement écartée des tranches par le traitement des absences. Exemple : 32 h travaillées et 8 h d’arrêt à horaires peuvent donner 1 h hors tranches pour un contrat de 39 h.",
   premiums: "Total des heures structurelles, exceptionnelles et complémentaires. La nuit, le dimanche et les jours fériés ont leurs propres colonnes.",
   leaveAvailable: "Somme des soldes des deux périodes, après déduction des congés futurs approuvés jusqu’à la fin du rapport.",
-  benefits: "En mode mixte, ouvrez la cellule du salarié pour saisir les repas pris sur place, y compris zéro.",
+  mealsProposed: "Quantités proposées qui restent à confirmer avec les services.",
+  benefits: "Repas confirmés dans la Pointeuse ou le Planning. La cellule permet aussi une correction de la journée, y compris zéro.",
   compensation: "Nombre de repas à indemniser pour la paie.",
 };
 
@@ -151,8 +162,8 @@ export function reportColumnPresentation(column, group) {
   const premiumLabel = premium && premiumLabels[premium[1]];
   const label = premiumLabel ? `${premiumLabel}${premium[2] ? ` · ${premium[2]} %${column.unavailable ? " (indicatif)" : ""}` : ""} (h)`
     : reportLabels[key] || column.label;
-  if (column.week) return { ...column, label, weekLabel: "Total de suivi hebdomadaire",
-    hint: "Le détail distingue le total de suivi et les heures utilisées pour les tranches. Incluez le dimanche pour afficher le total complet." };
+  if (column.week) return { ...column, label, weekLabel: "Heures retenues dans la période",
+    hint: "Le détail présente aussi les heures de la semaine entière et les données utilisées pour calculer les majorations." };
   if (key.startsWith("absence:")) return { ...column, label, hint: "Nombre d’événements pour ce motif. Leur durée figure dans le détail des absences." };
   return { ...column, label, hint: reportHints[key] || column.hint };
 }

@@ -3,6 +3,7 @@ const test = require("node:test");
 const mongoose = require("mongoose");
 const EmployeeModel = require("../../models/employee.model");
 const RestaurantModel = require("../../models/restaurant.model");
+const ReportInput = require("../../models/personnel-report-input.model");
 const { PlanningDay } = require("../../models/planning-period.model");
 
 for (const [name, method] of [
@@ -31,7 +32,11 @@ const dates = {
 };
 
 function mockShiftRoutes(t) {
+  const categories = {};
   t.mock.method(mongoose.connection, "transaction", (run) => run(null));
+  t.mock.method(ReportInput, "find", () => ({ select: () => ({ sort: () => ({ session: () => ({
+    lean: async () => [{ date: "-", values: { categories } }],
+  }) }) }) }));
   t.mock.method(RestaurantModel.collection, "updateOne", async () => ({ modifiedCount: 1 }));
   t.mock.method(PlanningDay, "find", () => ({ select: () => ({ session: () => ({ lean: async () => [] }) }) }));
   const restaurantId = new mongoose.Types.ObjectId();
@@ -91,7 +96,7 @@ function mockShiftRoutes(t) {
     );
     return result;
   }
-  return { request, write, restaurantId };
+  return { request, write, restaurantId, categories };
 }
 
 test("the absence types are consistent with both UI locales", () => {
@@ -107,7 +112,7 @@ test("the absence types are consistent with both UI locales", () => {
 });
 
 test("the shift routes save and update absence fields in the requested restaurant", async (t) => {
-  const { request, write, restaurantId } = mockShiftRoutes(t);
+  const { request, write, restaurantId, categories } = mockShiftRoutes(t);
   const created = await request("post", {
     ...dates,
     isLeave: true,
@@ -120,6 +125,10 @@ test("the shift routes save and update absence fields in the requested restauran
   assert.equal(shift.absenceDuration, "afternoon");
   assert.deepEqual(write.mock.calls[0].arguments[0].restaurants, restaurantId);
 
+  categories.paid_leave = { enabled: false };
+  assert.equal((await request("post", { ...dates, isLeave: true, absenceType: "paid_leave" })).status, 409);
+  assert.equal((await request("put", { absenceType: "paid_leave" }, shift._id)).status, 200);
+
   const updated = await request(
     "put",
     { absenceType: "sick_leave" },
@@ -129,7 +138,7 @@ test("the shift routes save and update absence fields in the requested restauran
   assert.equal(updated.data.shift.absenceType, "sick_leave");
   assert.equal(updated.data.shift.absenceDuration, "afternoon");
   assert.deepEqual(
-    write.mock.calls[1].arguments[2].arrayFilters[0]["profile.restaurant"],
+    write.mock.calls.at(-1).arguments[2].arrayFilters[0]["profile.restaurant"],
     restaurantId,
   );
 

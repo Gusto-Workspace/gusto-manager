@@ -75,8 +75,8 @@ export function nextPersonalDay(shifts, now = new Date()) {
 
 export function resolvePersonalSection(query) {
   const { tab, planningDate, leave } = query || {};
-  if (["planning", "requests", "account", "documents", "hours", "training"].includes(tab)) return tab;
+  if (["planning", "requests", "documents", "hours", "training"].includes(tab)) return tab;
   if (isPlanningDate(planningDate)) return "planning";
   if (leave) return "requests";
-  return "home";
+  return "planning";
 }

@@ -99,25 +99,35 @@ function rollBuckets(bucket, preserveCarry) {
 }
 
 function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values: rules }] : [], snapshots, contractStart, contractEnd, reportEnd, asOf, absences, shifts,
-  validatedWorkDays = [], contractMinutes, isHoliday }) {
+  validatedWorkDays = [], contractMinutes, isHoliday, isExcludedContractDate = () => false }) {
   const reportDate = civil(reportEnd);
   const cutoff = contractEnd && contractEnd < reportEnd ? civil(contractEnd) : reportDate;
   const accruedUntil = cutoff.toISODate() > asOf ? civil(asOf) : cutoff;
   const current = ruleAt(versions, accruedUntil.toISODate());
-  if (!current?.values.startMonth) return { balance: snapshots?.get(reportEnd), status: "unconfigured" };
-  if (!contractStart) return { status: "missingContract" };
-  const start = civil(contractStart);
-  const compatible = (version) => version?.values.startMonth === current.values.startMonth && version?.values.unit === current.values.unit;
+  const recorded = snapshots?.get(reportEnd);
+  if (!current?.values.startMonth) return { balance: recorded, status: "unconfigured" };
+  const start = contractStart ? civil(contractStart) : null;
   // A change of unit or a restarted accrual needs a new opening expressed in the new unit.
-  const epoch = versions.slice(versions.indexOf(current)).find((_, index, history) => !compatible(history[index + 1]));
-  const activation = civil([epoch.date, `${current.values.startMonth}-01`].sort().at(-1));
-  if (accruedUntil < activation || accruedUntil < start) return { balance: snapshots?.get(reportEnd), status: "outside" };
+  const history = versions.slice(versions.indexOf(current));
+  let epoch = current;
+  for (const previous of history.slice(1)) {
+    const bridge = previous.leaveBackfill;
+    const fromPrevious = bridge?.next === epoch.date && bridge.acquisition === epoch.values.startMonth &&
+      previous.values.referenceMonth === epoch.values.referenceMonth;
+    if (previous.values.unit !== epoch.values.unit || (!fromPrevious && previous.values.startMonth !== epoch.values.startMonth)) break;
+    epoch = previous;
+  }
+  const compatible = new Set(history.slice(0, history.indexOf(epoch) + 1));
+  const activation = civil([epoch.date, `${epoch.values.startMonth}-01`].sort().at(-1));
+  if (accruedUntil < activation || (start && accruedUntil < start)) return { balance: recorded, status: "outside" };
+  const earliestOpening = activation.minus({ days: 1 }).toISODate();
   const baseline = [...(snapshots || [])]
-    .filter(([date, values]) => date >= contractStart && date <= accruedUntil.toISODate() &&
+    .filter(([date, values]) => date >= earliestOpening && (!contractStart || date >= contractStart) && date <= accruedUntil.toISODate() &&
       ["previousBalance", "currentBalance"].every((key) => Number.isFinite(values[key])))
     .sort(([a], [b]) => b.localeCompare(a))[0];
-  if (start < activation && (!baseline || baseline[0] < activation.minus({ days: 1 }).toISODate())) {
-    return { status: "needsOpening" };
+  if (!baseline && (!start || start < activation)) {
+    if (recorded && Object.values(recorded).some(Number.isFinite)) return { balance: recorded, status: "recorded" };
+    return { status: start ? "needsOpening" : "missingContract" };
   }
 
   const initial = baseline ? civil(baseline[0]) : start.minus({ days: 1 });
@@ -135,13 +145,13 @@ function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values:
   const cycleRule = ruleAt(versions, from.toISODate()) || current;
   let cycle = referenceStart(baseline ? initial : from, cycleRule.values.referenceMonth).toISODate();
   const acquiredThrough = accruedUntil.toISODate();
-  const activeMonths = new Set([...work].filter((date) => date && date >= from.toISODate() && date <= acquiredThrough)
+  const activeMonths = new Set([...work].filter((date) => date && date >= from.toISODate() && date <= acquiredThrough && !isExcludedContractDate(date))
     .map((date) => date.slice(0, 7)));
 
   let scheduled = 0;
   for (let month = from.startOf("month"); month <= cutoff; month = month.plus({ months: 1 })) {
     const version = ruleAt(versions, month.toISODate());
-    if (!compatible(version)) continue;
+    if (!compatible.has(version)) continue;
     const rules = version.values;
     const daysPerWeek = rules.unit === "businessDays" ? 6 : 5;
     const allowed = new Set(rules.assimilated || defaultAcquisition);
@@ -158,7 +168,7 @@ function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values:
     for (let day = month; day <= monthEnd; day = day.plus({ days: 1 })) {
       if (isExcludedDay(day, rules, isHoliday)) continue;
       monthDays++;
-      if (day >= from && day <= cutoff) eligibleDates.push(day.toISODate());
+      if (day >= from && day <= cutoff && !isExcludedContractDate(day.toISODate())) eligibleDates.push(day.toISODate());
     }
     const hasActivity = eligibleDates.some((date) => date <= acquiredThrough && (work.has(date) ||
       [...(absenceDays.get(date)?.keys() || [])].some((type) => allowed.has(type) || type === "sick_leave"))) ||
@@ -167,7 +177,8 @@ function calculateLeaveCounter({ rules, versions = rules ? [{ date: "-", values:
     for (const date of eligibleDates) {
       const dayAbsences = absenceDays.get(date) || new Map();
       if (dayAbsences.get("paid_leave") === null ||
-          (date <= acquiredThrough && [...dayAbsences].some(([type, fraction]) => fraction === null && !allowed.has(type)))) incomplete = true;
+          (date <= acquiredThrough && [...dayAbsences].some(([type, fraction]) =>
+            fraction === null && (type === "sick_leave" || !allowed.has(type))))) incomplete = true;
       if (hasActivity && date <= acquiredThrough) {
         const sick = dayAbsences.get("sick_leave") ?? 0;
         const blocked = Math.max(0, ...[...dayAbsences].filter(([type]) => type !== "sick_leave" && type !== "weekly_rest" && !allowed.has(type))

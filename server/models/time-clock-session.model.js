@@ -131,6 +131,7 @@ const payrollSchema = new mongoose.Schema(
     breaks: { type: [adjustmentBreakSchema], default: [] },
     pauseMinutesByDay: { type: [payrollPauseSchema], default: undefined },
     usePlannedPause: Boolean,
+    paidBreaks: Boolean,
     absent: { type: Boolean, default: false },
   },
   { _id: false },
@@ -150,6 +151,7 @@ const reviewSchema = new mongoose.Schema({
   actorId: { type: String, required: true },
   actorRole: { type: String, enum: ["owner", "employee"], required: true },
   type: { type: String, enum: ["validated", "reopened"], required: true },
+  mealWindows: { type: [{ _id: false, key: String, quantity: Number }], default: undefined },
 });
 
 const mealAllowanceSchema = new mongoose.Schema(

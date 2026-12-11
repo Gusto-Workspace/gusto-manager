@@ -3,7 +3,7 @@ const authenticateAdmin = require("../../middleware/authenticate-admin");
 const authenticateToken = require("../../middleware/authentificate-token");
 const { HrConfigurationError } = require("../../services/employees/hr-configuration-format.service");
 const { listImports, exportConfiguration, exportBackup, previewImport, reviewRule, applyImport, restoreImport } = require("../../services/employees/hr-configuration-import.service");
-const { draftOverview, saveDraft, previewDraft, applyDraft } = require("../../services/employees/hr-configuration-draft.service");
+const { getHrSettings, saveHrSettings } = require("../../services/employees/hr-settings.service");
 
 const router = express.Router();
 const path = "/admin/restaurants/:id/hr-configuration";
@@ -17,7 +17,8 @@ function handle(action) {
         restaurantId: req.params.id, batchId: req.params.batchId, actor: String(req.user.id),
         ownerId: req.hrOwner,
         configuration: req.body?.configuration, effect: req.body?.effect, effects: req.body?.effects, token: req.body?.token, confirmed: req.body?.confirmed,
-        review: req.body?.review, draft: req.body?.draft, revision: req.body?.revision, editableKinds: req.body?.editableKinds,
+        review: req.body?.review, revision: req.body?.revision, updates: req.body?.updates,
+        confirmation: req.body?.confirmation, futureChoice: req.body?.futureChoice,
       }));
     } catch (error) {
       if (error instanceof HrConfigurationError) return res.status(error.status).json({ message: error.message });
@@ -44,13 +45,6 @@ function requireOwner(req, res, next) {
 
 const ownerPath = "/restaurants/:id/hr-configuration";
 const ownerAccess = [authenticateToken, requireOwner];
-router.get(`${ownerPath}/history`, ...ownerAccess, handle(({ restaurantId, ownerId }) => listImports(restaurantId, ownerId)));
-router.post(`${ownerPath}/:batchId/restore`, ...ownerAccess, handle(restoreImport));
-for (const [base, permissions] of [[path, access], [ownerPath, ownerAccess]]) {
-  router.get(`${base}/draft`, ...permissions, handle(draftOverview));
-  router.put(`${base}/draft`, ...permissions, handle(saveDraft));
-  router.post(`${base}/draft/preview`, ...permissions, handle(previewDraft));
-  router.post(`${base}/draft/apply`, ...permissions, handle(applyDraft));
-}
+router.route(ownerPath).all(...ownerAccess).get(handle(getHrSettings)).put(handle(saveHrSettings));
 
 module.exports = router;

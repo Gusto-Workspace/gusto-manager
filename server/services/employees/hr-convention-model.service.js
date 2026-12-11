@@ -27,7 +27,7 @@ const hcr = {
     },
     leaveRules: {
       reference: { referenceMonth: 6, assimilated: ["paid_leave", "work_accident", "commuting_accident", "maternity_leave",
-        "paternity_leave", "adoption_leave", "family_event"] },
+        "paternity_leave", "adoption_leave", "family_event", "birth_leave", "marriage_leave"] },
       description: "Le cycle proposé commence en juin en l’absence d’accord applicable. Choisissez vos jours de décompte, le mois de démarrage et le traitement des jours fériés et des reports.",
       detail: "Gusto applique le taux réduit à la maladie non professionnelle. Les jours fériés habituellement chômés, les reports pour maladie et les périodes assimilées sous conditions doivent être vérifiés pour votre établissement.",
       links: [
@@ -39,6 +39,7 @@ const hcr = {
       ],
     },
     absenceRules: {
+      reference: { paid_leave: "employer", birth_leave: "employer", marriage_leave: "employer" },
       description: "Vérifiez les motifs réellement utilisés. Le payeur affiché dépend notamment de l’ancienneté, des indemnités journalières et de la subrogation. Confirmez le maintien éventuel des repas par motif.",
       links: [["Indemnité de congés payés", "https://www.service-public.gouv.fr/particuliers/vosdroits/F33359"]],
     },
@@ -54,15 +55,4 @@ const hcr = {
   },
 };
 
-// Published versions stay available so a saved draft can resume with the same references.
-const models = { [hcr.version]: hcr };
-const hrModel = (version) => Object.hasOwn(models, version) ? models[version] : null;
-
-function modelField(model, kind, key) {
-  const { reference = {}, gusto = {} } = model?.families[kind] || {};
-  if (Object.hasOwn(reference, key)) return { origin: "reference", value: reference[key] };
-  if (Object.hasOwn(gusto, key)) return { origin: "gusto", value: gusto[key] };
-  return null;
-}
-
-module.exports = { currentHrModel: hcr, hrModel, modelField };
+module.exports = { currentHrModel: hcr };

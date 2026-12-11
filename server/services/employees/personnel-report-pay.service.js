@@ -6,6 +6,7 @@ const { validateOvertimeRules } = require("./personnel-report-overtime.service")
 const { validateLeaveRules } = require("./personnel-report-counters.service");
 const { validateLedgerInput } = require("./personnel-report-ledgers.service");
 const { versionedCollectiveKinds, ruleVersions } = require("./personnel-report-rule-dates.service");
+const { validTakenCriteria, mealEligible, confirmedMeals, sumMealWindows } = require("./taken-meals.service");
 
 const ZONE = "Europe/Paris";
 const modes = ["combined", "indemnities", "tickets", "basket"];
@@ -14,7 +15,8 @@ const contractFields = ["contractEnd", "archiveNote", "hourlyRate", "grossSalary
 const variableFields = ["bonus", "bonusLabel", "advance", "advanceLabel"];
 const leaveFields = ["previousAcquired", "previousUsed", "previousBalance", "currentAcquired", "currentUsed", "currentBalance", "leaveAvailable"];
 const reportInputScopes = { contract: "fixed", variables: "month", meals: "day", rules: "month", leave: "day", overtime: "week",
-  clockRules: "day", leaveRules: "fixed", hoursRules: "fixed", absenceRules: "fixed", amendment: "day", hoursEntry: "day", annual: "day" };
+  clockRules: "day", leaveRules: "fixed", hoursRules: "fixed", absenceRules: "fixed", amendment: "day", hoursEntry: "day", restEntry: "day", annual: "day",
+  dayForfait: "day", dayEntry: "day", restRule: "day", holidayRight: "day", extraEngagement: "day", contractPeriod: "day" };
 const restaurantInputKinds = ["rules", "overtime", "leaveRules", "hoursRules", "absenceRules", "clockRules"];
 const clockTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
@@ -28,6 +30,7 @@ function validInputDate(kind, date) {
     return true;
   }
   if (reportInputScopes[kind] === "fixed") return date === "-";
+  if (kind === "rules" && isValidDateKey(date)) return true;
   if (reportInputScopes[kind] === "month") return /^\d{4}-\d{2}$/.test(date) && isValidDateKey(`${date}-01`);
   if (reportInputScopes[kind] === "week") return isValidDateKey(date) && DateTime.fromISO(date, { zone: ZONE }).weekday === 1;
   return isValidDateKey(date);
@@ -45,26 +48,35 @@ function validateValues(kind, values, date) {
   if (kind === "overtime") return validateOvertimeRules(values);
   if (kind === "clockRules") {
     if (values.enabled === false) return { enabled: false };
-    const { enabled, earlyIn, lateIn, earlyOut, lateOut, roundMinutes, pause } = values;
+    const { enabled, earlyIn, lateIn, earlyOut, lateOut, roundMinutes, pause, paidBreaks } = values;
     if (enabled !== true || ![earlyIn, lateIn, earlyOut, lateOut].every((v) => ["planned", "clocked"].includes(v)) ||
-        ![0, 5, 10, 15, 30].includes(roundMinutes) || !["clocked", "plannedMinimum", "plannedFallback"].includes(pause)) return null;
-    return { enabled, earlyIn, lateIn, earlyOut, lateOut, roundMinutes, pause };
+        (paidBreaks !== undefined && typeof paidBreaks !== "boolean") || ![0, 5, 10, 15, 30].includes(roundMinutes) || !["clocked", "plannedMinimum", "plannedFallback"].includes(pause)) return null;
+    return { enabled, earlyIn, lateIn, earlyOut, lateOut, roundMinutes, pause, ...(paidBreaks && { paidBreaks }) };
   }
   if (kind === "leaveRules") return validateLeaveRules(values);
   const definitions = {
     contract: contractFields,
     variables: variableFields,
     meals: ["taken"],
-    rules: ["mode", "basis", "quantity", "amount", "criteria"],
+    rules: ["mode", "basis", "quantity", "amount", "criteria", "takenCriteria", "employeeIds"],
     leave: leaveFields,
   };
   if (!Object.hasOwn(definitions, kind)) return validateLedgerInput(kind, values, date);
   if (Object.keys(values).some((key) => !definitions[kind].includes(key))) return null;
   const clean = {};
   for (const key of definitions[kind]) {
+    if (["takenCriteria", "employeeIds"].includes(key) && !Object.hasOwn(values, key)) continue;
     const value = Object.hasOwn(values, key) ? values[key] : null;
     if (value === null) {
       clean[key] = null;
+    } else if (key === "takenCriteria") {
+      if (!validTakenCriteria(value)) return null;
+      clean[key] = value.map(({ start, end, quantity }) => ({ start, end, quantity }));
+    } else if (key === "employeeIds") {
+      if (!Array.isArray(value) || value.length > 2000 ||
+          value.some((id) => typeof id !== "string" || !/^[a-f0-9]{24}$/.test(id)) ||
+          new Set(value).size !== value.length) return null;
+      clean[key] = [...value].sort();
     } else if (key === "criteria") {
       if (!Array.isArray(value) || value.length < 1 || value.length > 5) return null;
       clean[key] = [];
@@ -120,7 +132,8 @@ function indexReportInputs(inputs) {
     if (versionedCollectiveKinds.includes(item.kind)) continue;
     const key = String(item.profile);
     if (!profiles.has(key)) profiles.set(key, { contract: {}, variables: [], meals: new Map(), leave: new Map(), skelloLeave: new Set(),
-      amendment: [], hoursEntry: [], annual: [], historicalWork: [], historicalLate: [] });
+      amendment: [], hoursEntry: [], restEntry: [], restRule: [], holidayRight: [], extraEngagement: [], contractPeriod: [],
+      annual: [], dayForfait: [], dayEntry: [], historicalWork: [], historicalLate: [] });
     const profile = profiles.get(key);
     if (item.kind === "contract") {
       profile.contract = item.values;
@@ -132,12 +145,14 @@ function indexReportInputs(inputs) {
       profile.leave.set(item.date, item.values);
       if (item.source === "skello") profile.skelloLeave.add(item.date);
     }
-    if (["amendment", "hoursEntry", "annual", "historicalWork", "historicalLate"].includes(item.kind)) profile[item.kind].push(item);
+    if (Array.isArray(profile[item.kind]) && item.kind !== "variables") profile[item.kind].push(item);
   }
   const descending = (first, second) => second.date.localeCompare(first.date);
   for (const profile of profiles.values()) {
     profile.amendment.sort(descending);
+    profile.contractPeriod.sort(descending);
     profile.annual.sort(descending);
+    profile.restRule.sort(descending);
   }
   return { profiles, rules: rules.sort(descending), overtime: overtime.sort(descending),
     ...Object.fromEntries(versionedCollectiveKinds.map((kind) => [kind, ruleVersions(inputs, kind)])) };
@@ -168,8 +183,24 @@ function countMealCriteria(date, shifts, payroll, criteria) {
   }).length;
 }
 
-function calculateReportMeals({ days, filters, rules, taken, openingHours, start, end, workById,
-  absenceMeals = new Map(), requiresValidatedWork = () => false }) {
+function dayTakenMeals(day, taken) {
+  if (taken.get(day.date) != null) return { count: taken.get(day.date), proposed: null, pending: false };
+  const sessions = day.sessions.filter((session) => session.mealEditable);
+  const linked = new Set(sessions.map(({ shiftId }) => shiftId));
+  const shifts = day.shifts.filter((shift) => !shift.absence && !shift.reportedAbsent && !linked.has(shift.id));
+  const actual = sessions.filter((session) => !day.payroll.some((item) => item.id === session.id && item.absent));
+  const services = [...actual, ...shifts].map((item) => ({
+    taken: item.mealsTaken, windows: item.mealWindows, proposal: item.mealProposal,
+  }));
+  const pending = services.filter((item) => item.taken == null && !Array.isArray(item.windows));
+  const confirmedWindows = new Set(services.flatMap(({ windows }) => (windows || []).map(({ key }) => key)));
+  const proposed = pending.filter(({ proposal }) => Array.isArray(proposal))
+    .map(({ proposal }) => proposal.filter(({ key }) => !confirmedWindows.has(key)));
+  return { count: confirmedMeals(services), proposed: proposed.length ? sumMealWindows(proposed) : null, pending: pending.length > 0 };
+}
+
+function calculateReportMeals({ days, filters, rules, taken, openingHours, start, end, workById, employee,
+  absenceMeals = new Map(), requiresValidatedWork = () => false, isCovered = (date) => (!start || date >= start) && (!end || date <= end) }) {
   const calculation = new Map();
   const monthly = new Map();
   const validatedShifts = new Set(days.flatMap((day) => day.sessions
@@ -188,9 +219,9 @@ function calculateReportMeals({ days, filters, rules, taken, openingHours, start
   }
   let unknownRules = false;
   for (const day of days) {
-    if ((start && day.date < start) || (end && day.date > end)) continue;
+    if (!isCovered(day.date)) continue;
     const month = day.date.slice(0, 7);
-    const rule = rules.find(({ date }) => date <= month)?.values;
+    const rule = rules.find(({ date }) => date <= day.date)?.values;
     const shifts = requiresValidatedWork(day.date) ? []
       : day.shifts.filter((shift) => !shift.absence && !shift.absenceValidated && !validatedShifts.has(shift.id));
     const payroll = payrollByStart.get(day.date) || [];
@@ -198,8 +229,13 @@ function calculateReportMeals({ days, filters, rules, taken, openingHours, start
       if (shifts.length || payroll.length || day.sessions.length || taken.has(day.date)) unknownRules = true;
       continue;
     }
-    if (!monthly.has(month)) monthly.set(month, { rule, dates: [] });
-    monthly.get(month).dates.push(day.date);
+    if (!mealEligible(rule, employee)) continue;
+    const grouping = rule.mode === "basket" || rule.basis === "monthly" ? month : day.date;
+    if (!monthly.has(grouping)) monthly.set(grouping, { rule, dates: [] });
+    monthly.get(grouping).dates.push(day.date);
+    const pending = requiresValidatedWork(day.date) && rule.basis !== "monthly" && rule.mode !== "basket" &&
+        (day.sessions.some((session) => !session.review) ||
+          day.shifts.some((shift) => !shift.absence && !shift.absenceValidated && !validatedShifts.has(shift.id)));
     const works = shifts.length > 0 || payroll.length > 0;
     let due = 0;
     if (rule.mode !== "basket" && rule.basis === "days") due = works ? rule.quantity : 0;
@@ -213,9 +249,12 @@ function calculateReportMeals({ days, filters, rules, taken, openingHours, start
     }
     if (rule.mode !== "basket" && rule.basis === "criteria") due = countMealCriteria(day.date, shifts, payroll, rule.criteria);
     const protectedMeals = ["combined", "indemnities"].includes(rule.mode) ? (absenceMeals.get(day.date) || 0) : 0;
-    calculation.set(day.date, { date: day.date, mode: rule.mode, basis: rule.basis, due: due + protectedMeals, works,
-      protectedMeals, taken: taken.get(day.date) ?? null,
-      cost: rule.amount != null && taken.get(day.date) != null ? Math.round(rule.amount * 100) * taken.get(day.date) / 100 : null });
+    const actual = rule.mode === "combined" && rule.takenCriteria?.length
+      ? dayTakenMeals(day, taken) : { count: taken.get(day.date) ?? null };
+    calculation.set(day.date, { date: day.date, mode: rule.mode, basis: rule.basis,
+      due: pending ? null : due + protectedMeals, works,
+      protectedMeals, taken: actual.count, proposed: actual.proposed, pendingTaken: actual.pending,
+      cost: rule.amount != null && actual.count != null ? Math.round(rule.amount * 100) * actual.count / 100 : null });
   }
 
   const values = {};
@@ -226,7 +265,8 @@ function calculateReportMeals({ days, filters, rules, taken, openingHours, start
     values[key] = amount === null || values[key] === null ? null : (values[key] || 0) + amount;
   }
 
-  for (const [month, { rule, dates }] of monthly) {
+  for (const [period, { rule, dates }] of monthly) {
+    const month = period.slice(0, 7);
     const { mode, basis } = rule;
     const first = `${month}-01`;
     const last = DateTime.fromISO(first, { zone: ZONE }).endOf("month").toISODate();
@@ -237,13 +277,15 @@ function calculateReportMeals({ days, filters, rules, taken, openingHours, start
     }
     const entries = dates.map((date) => calculation.get(date));
     const protectedMeals = entries.reduce((sum, entry) => sum + entry.protectedMeals, 0);
-    const due = basis === "monthly" ? (complete ? rule.quantity + protectedMeals : null) : entries.reduce((sum, entry) => sum + entry.due, 0);
+    const due = basis === "monthly" ? (complete ? rule.quantity + protectedMeals : null)
+      : entries.some((entry) => entry.due === null) ? null : entries.reduce((sum, entry) => sum + entry.due, 0);
     accumulate("mealsDue", due);
     if (protectedMeals) accumulate("absenceMealIndemnities", protectedMeals);
     if (mode === "tickets") accumulate("mealTickets", due);
     if (mode === "indemnities") accumulate("compensation", due);
     if (mode === "combined") {
-      const expected = entries.filter((entry) => basis === "monthly" ? entry.works : entry.due > entry.protectedMeals);
+      for (const entry of entries) if (entry.proposed != null) accumulate("mealsProposed", entry.proposed);
+      const expected = entries.filter((entry) => entry.pendingTaken || (basis === "monthly" ? entry.works : entry.due > entry.protectedMeals));
       const known = expected.every((entry) => entry.taken != null) &&
         (due === protectedMeals || entries.some((entry) => entry.taken != null));
       const actual = known ? entries.reduce((sum, entry) => sum + (entry.taken ?? 0), 0) : null;
@@ -258,5 +300,12 @@ function calculateReportMeals({ days, filters, rules, taken, openingHours, start
   return { values, mealDays };
 }
 
+function planningHourlyCost(contract, employerChargesPercent) {
+  if (employerChargesPercent == null || !contract) return null;
+  const { hourlyRate, grossSalary, monthlyContractHours } = contract;
+  const hourlyBase = hourlyRate > 0 ? hourlyRate : grossSalary > 0 && monthlyContractHours > 0 ? grossSalary / monthlyContractHours : null;
+  return hourlyBase === null ? null : hourlyBase * (1 + employerChargesPercent / 100);
+}
+
 module.exports = { validInputDate, validateValues, indexReportInputs, updateMonthlyVariables, calculateReportMeals, restaurantInputKinds,
-  usesOptionalMealAmount, withStoredMealAmount };
+  usesOptionalMealAmount, withStoredMealAmount, planningHourlyCost };

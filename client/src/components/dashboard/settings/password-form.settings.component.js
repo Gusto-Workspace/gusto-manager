@@ -4,6 +4,7 @@ import axios from "axios";
 import { useTranslation } from "next-i18next";
 import { GlobalContext } from "@/contexts/global.context";
 import { jwtDecode } from "jwt-decode";
+import { ShieldCheck } from "lucide-react";
 import { NoVisibleSvg, VisibleSvg } from "../../_shared/_svgs/_index";
 
 export default function PasswordFormSettingsComponent() {
@@ -99,7 +100,7 @@ export default function PasswordFormSettingsComponent() {
       <div className={cardCls}>
         {/* Header / badge */}
         <div className="flex items-center justify-between gap-2">
-          <span className={headerBadgeCls}>{t("titles.password")}</span>
+          <span className={`${headerBadgeCls} gap-2`}><ShieldCheck size={14} aria-hidden="true" />{t("titles.password")}</span>
         </div>
 
         <form

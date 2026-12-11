@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import axios from "axios";
 import { useTranslation } from "next-i18next";
 import {
   AlertTriangle,
@@ -23,12 +24,12 @@ import {
   normalizeShiftTime,
   SHIFT_TIME_OPTIONS,
   shiftWeekday,
+  suggestedPlanningBreak,
   MAX_SHIFT_BLOCKS,
 } from "./shift-editor.utils.mjs";
 import ShiftFiles from "./shift-files.employees.component";
+import useAbsenceOptions from "./use-absence-options";
 import styles from "./shift-editor.module.scss";
-
-const absenceTypes = Object.keys(french.absenceTypes);
 
 export function useShiftEditorLabels() {
   const { t, i18n } = useTranslation("planning");
@@ -187,8 +188,9 @@ function ShiftTimeField({ label, value, onChange, showOptions, invalid }) {
   );
 }
 
-function WorkShiftBlock({ block, range, error, index, multiple, onChange, onRemove, openingHours, postsId, label, locale }) {
+function WorkShiftBlock({ block, range, error, index, multiple, onChange, onRemove, openingHours, postsId, label, locale, pausePolicy }) {
   const meal = range.error ? null : getShiftMealMeta({ start: range.start, end: range.end, openingHours });
+  const pause = suggestedPlanningBreak(range, block.breakMinutes, pausePolicy);
   const [explicitEnd, setExplicitEnd] = useState(Boolean(block.endDate));
   const showEnd = explicitEnd || Boolean(block.endDate);
   return (
@@ -221,6 +223,8 @@ function WorkShiftBlock({ block, range, error, index, multiple, onChange, onRemo
           </output>
         </div>
       </div>
+      {pause !== null && <button type="button" className={styles.textButton}
+        onClick={() => onChange({ breakMinutes: String(pause) })}>{label("applySuggestedBreak", { minutes: pause })}</button>}
       <div className={styles.duration}>
         {range.endsAnotherDay && <small>{label("endsOn", { date: new Intl.DateTimeFormat(locale, {
           timeZone: PLANNING_TIME_ZONE, weekday: "short", day: "numeric", month: "short",
@@ -304,6 +308,8 @@ function ShiftRepeat({ repeat, date, onChange, label, locale }) {
 
 export default function ShiftEditor({
   draft,
+  previousAbsenceType,
+  originalBreakMinutes,
   employee,
   range,
   conflict,
@@ -331,6 +337,10 @@ export default function ShiftEditor({
   onDelete,
 }) {
   const { label, locale, absenceTypeLabel } = useShiftEditorLabels();
+  const manualAbsence = draft.isLeave && !draft.leaveRequestId;
+  const absenceOptions = useAbsenceOptions(manualAbsence ? draft.restaurantId : null);
+  const absenceTypes = [...new Set([...(absenceOptions.types || []), ...(previousAbsenceType ? [previousAbsenceType] : [])])];
+  const absenceOptionsPending = manualAbsence && !absenceOptions.types;
   const id = useId();
   const locked = Boolean(draft.leaveRequestId);
   const fullDay = draft.isLeave && draft.absenceDuration === "full";
@@ -347,6 +357,41 @@ export default function ShiftEditor({
   const endDateIsExplicit = showEndDate || Boolean(draft.endDate);
   const showDates = fullDay || (showTimes && endDateIsExplicit);
   const tabs = useRef([]);
+  const [meal, setMeal] = useState(null);
+  const [mealDraft, setMealDraft] = useState(null);
+  const [mealError, setMealError] = useState(false);
+  const [pauseSuggestion, setPauseSuggestion] = useState(null);
+  const pauseRestaurant = !draft.isLeave && !isEditing ? draft.restaurantId : null;
+  const pauseDate = draft.date;
+  const pauseKey = `${pauseRestaurant}:${pauseDate}`;
+  useEffect(() => {
+    if (!pauseRestaurant || !pauseDate) return;
+    const controller = new AbortController();
+    axios.get(`${process.env.NEXT_PUBLIC_API_URL}/restaurants/${pauseRestaurant}/employees/planning/pause-suggestion`,
+      { signal: controller.signal, params: { date: pauseDate } }).then(({ data }) => {
+      if (!controller.signal.aborted) setPauseSuggestion({ key: pauseKey, value: data.plannedPause });
+    }).catch(() => {
+      if (!controller.signal.aborted) setPauseSuggestion(null);
+    });
+    return () => controller.abort();
+  }, [pauseRestaurant, pauseDate, pauseKey]);
+  const pausePolicy = pauseSuggestion?.key === pauseKey ? pauseSuggestion.value : null;
+  const mealUrl = isEditing && !draft.isLeave && !draft.leaveRequestId && +draft.originalEnd <= Date.now() &&
+    `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${draft.restaurantId}/employees/planning/meal-proposal`;
+  useEffect(() => {
+    if (!mealUrl) return;
+    const controller = new AbortController();
+    axios.get(mealUrl, { signal: controller.signal, params: { employeeId: draft.employeeId, shiftId: draft.shiftId } })
+      .then(({ data }) => { if (!controller.signal.aborted) setMeal(data.meal); })
+      .catch(() => { if (!controller.signal.aborted) setMealError(true); });
+    return () => controller.abort();
+  }, [mealUrl, draft.employeeId, draft.shiftId]);
+  const mealVisible = mealUrl && +range.start === +draft.originalStart && +range.end === +draft.originalEnd &&
+    draft.breakMinutes === originalBreakMinutes;
+  const invalidMeal = mealVisible && meal && mealDraft !== null &&
+    (!/^\d+$/.test(mealDraft) || Number(mealDraft) > 100);
+  const mealTake = !mealVisible || !meal ? undefined : mealDraft !== null ? Number(mealDraft)
+    : meal.confirmed == null && meal.proposed != null ? "proposed" : undefined;
 
   return (
     <form
@@ -355,7 +400,7 @@ export default function ShiftEditor({
       aria-busy={saving || undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!locked && !validation && !saving && !fileBusy) onSave();
+        if (!locked && !validation && !saving && !fileBusy && !absenceOptionsPending && !invalidMeal) onSave(mealTake);
       }}
     >
       <header className={styles.header}>
@@ -487,6 +532,7 @@ export default function ShiftEditor({
                   {label("absenceType")}
                   <select
                     value={draft.absenceType}
+                    disabled={absenceOptionsPending}
                     onChange={(event) =>
                       onChange({ absenceType: event.target.value })
                     }
@@ -499,6 +545,10 @@ export default function ShiftEditor({
                     ))}
                   </select>
                 </label>
+                {absenceOptionsPending && (absenceOptions.error
+                  ? <button type="button" className="text-left text-sm text-blue underline" onClick={absenceOptions.retry}>
+                    {label("retryAbsenceOptions")}
+                  </button> : <span role="status">{label("loadingAbsenceOptions")}</span>)}
               </section>
             )}
             {draft.isLeave && <section className={styles.section}>
@@ -602,11 +652,11 @@ export default function ShiftEditor({
                 <datalist id={`${id}-posts`}>{posts.map((post) => <option key={post} value={post} />)}</datalist>
                 <WorkShiftBlock key={draft.key ?? "first"} block={draft} range={range} error={batch?.blockErrors[0] || (isEditing ? validation : null)}
                   index={0} onChange={onChange} onRemove={multiple ? onRemoveFirstBlock : undefined}
-                  postsId={`${id}-posts`} {...{ multiple, openingHours, label, locale }} />
+                  postsId={`${id}-posts`} {...{ multiple, openingHours, label, locale, pausePolicy }} />
                 {extra.map((block, index) => <WorkShiftBlock key={block.key} block={{ ...block, date: draft.date }}
                   range={batch.ranges[index + 1]} error={batch.blockErrors[index + 1]} index={index + 1}
                   onChange={(patch) => onExtraChange(block.key, patch)} onRemove={() => onRemoveBlock(block.key)}
-                  postsId={`${id}-posts`} {...{ multiple, openingHours, label, locale }} />)}
+                  postsId={`${id}-posts`} {...{ multiple, openingHours, label, locale, pausePolicy }} />)}
                 {isEditing ? (
                   <>
                     {draft.seriesId && <p className={styles.series}>{label("seriesOccurrence")}</p>}
@@ -649,6 +699,17 @@ export default function ShiftEditor({
             </span>
           </p>
         )}
+        {mealVisible && meal && <section className={styles.section}>
+          <h3><Utensils size={17} aria-hidden="true" />{label("takenMeals")}</h3>
+          <label className={styles.field}>{label("takenMealQuantity")}
+            <input type="text" inputMode="numeric" aria-invalid={invalidMeal || undefined}
+              value={mealDraft ?? meal.confirmed ?? meal.proposed ?? ""}
+              onChange={(event) => setMealDraft(event.target.value)} />
+          </label>
+          <p className="text-sm text-darkBlue/70">{meal.confirmed != null ? label("mealsAlreadyConfirmed")
+            : meal.proposed != null ? label("mealsConfirmedOnSave") : label("mealQuantityUnknown")}</p>
+        </section>}
+        {mealVisible && mealError && <p role="status" className="text-sm text-darkBlue/70">{label("mealProposalUnavailable")}</p>}
         {submitError && (
           <p className={styles.problem} role="alert">
             {submitError}
@@ -680,7 +741,7 @@ export default function ShiftEditor({
             <button
               type="submit"
               className={styles.primary}
-              disabled={saving || fileBusy || Boolean(validation)}
+              disabled={saving || fileBusy || Boolean(validation) || absenceOptionsPending || invalidMeal}
             >
               {label(saving ? "saving" : isEditing ? "update" : "create")}
             </button>

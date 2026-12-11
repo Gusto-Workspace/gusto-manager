@@ -6,7 +6,7 @@ import {
   isClockDeviceRevoked, isClockNetworkError, pairClockDevice, recordClockPunch,
   refreshClockVault, syncClockDevice,
 } from "./time-clock.device";
-import { emitTimeClockRefresh, getTimeClockSituationLabel, TIME_CLOCK_ACTIONS } from "./time-clock.utils";
+import { emitTimeClockRefresh, getClockPairingCode, getTimeClockSituationLabel, TIME_CLOCK_ACTIONS } from "./time-clock.utils";
 
 const dateFormat = new Intl.DateTimeFormat("fr-FR", { dateStyle: "full", timeZone: "Europe/Paris" });
 const timeFormat = new Intl.DateTimeFormat("fr-FR", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Paris" });
@@ -56,16 +56,23 @@ export default function TimeClockKiosk() {
 
   useEffect(() => {
     let mounted = true;
-    const code = new URLSearchParams(window.location.hash.slice(1)).get("association");
-    if (code) {
+    function readPairingLink() {
+      const code = new URLSearchParams(window.location.hash.slice(1)).get("association");
+      if (!code) return;
       setPairing(code);
+      setError("");
       window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
     }
+    readPairingLink();
+    window.addEventListener("hashchange", readPairingLink);
     getClockDevice()
       .then((stored) => { if (mounted) setDevice(stored); })
       .catch(() => { if (mounted) setError("Le stockage de la tablette est inaccessible."); })
       .finally(() => { if (mounted) setReady(true); });
-    return () => { mounted = false; };
+    return () => {
+      mounted = false;
+      window.removeEventListener("hashchange", readPairingLink);
+    };
   }, []);
 
   useEffect(() => {
@@ -111,7 +118,6 @@ export default function TimeClockKiosk() {
     if (isClockDeviceRevoked(error)) {
       goHome();
       setBlocked(true);
-      setError(error.response.data.message);
       await forgetClockVault(current);
     } else if (isClockNetworkError(error)) {
       setReachable(false);
@@ -156,11 +162,12 @@ export default function TimeClockKiosk() {
     setBusy(true);
     setError("");
     try {
-      const next = await pairClockDevice(pairing.trim());
+      const next = await pairClockDevice(getClockPairingCode(pairing));
+      goHome();
       setDevice(next);
       setBlocked(false);
       setReachable(true);
-      setPairing(null);
+      setPairing((current) => current === pairing ? null : current);
     } catch (failure) {
       setError(failure.response?.data?.message || failure.message || "Impossible d’associer cette tablette.");
     } finally {
@@ -186,7 +193,7 @@ export default function TimeClockKiosk() {
     } catch (failure) {
       if (version !== requestVersion.current) return;
       await handleDeviceError(failure, device);
-      setError(failure.response?.data?.message || failure.message);
+      if (!isClockDeviceRevoked(failure)) setError(failure.response?.data?.message || failure.message);
     } finally {
       if (version === requestVersion.current) {
         setPin("");
@@ -257,11 +264,14 @@ export default function TimeClockKiosk() {
         {!ready ? <p className="m-auto text-sm" role="status">Chargement de la Pointeuse…</p> : showPairing ? (
           <section className="m-auto w-full max-w-lg rounded-3xl border border-darkBlue/10 bg-white p-6 sm:p-8">
             <h1 className="text-2xl font-bold">Associer cette tablette</h1>
-            <p className="mt-3 text-sm text-darkBlue/70">Utilisez le lien d’association généré dans la Pointeuse du dashboard Gusto.</p>
+            <p className="mt-3 text-sm text-darkBlue/70">Collez le code d’association généré dans la Pointeuse du dashboard Gusto.</p>
+            {blocked && <p role="status" className="mt-4 rounded-xl border border-darkBlue/10 bg-white px-4 py-3 text-sm text-darkBlue/70">
+              L’ancienne association a été révoquée. Saisissez un nouveau code pour associer cette tablette.
+            </p>}
             <form onSubmit={enroll} className="mt-5 flex flex-col gap-4">
-              <label className="grid gap-2 text-sm font-semibold">Code d’association
+              <label className="grid gap-2 text-sm font-semibold">Lien ou code d’association
                 <input type="password" autoComplete="off" value={pairing ?? ""} onChange={(event) => setPairing(event.target.value)}
-                  spellCheck={false} maxLength={32} className="rounded-xl border border-darkBlue/20 px-3 py-3" />
+                  spellCheck={false} maxLength={2048} className="rounded-xl border border-darkBlue/20 px-3 py-3" />
               </label>
               {error && <p role="alert" className="text-sm text-red">{error}</p>}
               <button className={primary} disabled={busy || !online || !pairing?.trim()}>Associer la tablette</button>

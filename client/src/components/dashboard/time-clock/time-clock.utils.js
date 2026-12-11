@@ -8,6 +8,16 @@ export const TIME_CLOCK_ACTIONS = {
 export const TIME_CLOCK_REFRESH_EVENT = "gusto:time-clock-updated";
 export const TIME_CLOCK_STORAGE_KEY = "gm:timeClock:lastUpdate";
 
+export function getClockPairingCode(value) {
+  const input = String(value || "").trim();
+  try {
+    const url = new URL(input);
+    return new URLSearchParams(url.hash.slice(1)).get("association") || "";
+  } catch {
+    return input;
+  }
+}
+
 export function getDashboardToken() {
   if (typeof window === "undefined") return null;
   return localStorage.getItem("token");

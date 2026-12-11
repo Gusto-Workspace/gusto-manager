@@ -150,6 +150,12 @@ export function validateShiftDraft(draft, range) {
   return null;
 }
 
+export function suggestedPlanningBreak(range, breakMinutes, policy) {
+  if (!policy || range.error || !/^\d+$/.test(breakMinutes)) return null;
+  const elapsed = (range.end - range.start) / 60_000;
+  return elapsed >= policy.afterMinutes && Number(breakMinutes) < policy.durationMinutes ? policy.durationMinutes : null;
+}
+
 export function makeExtraShift(draft, previous) {
   const range = getShiftDraftRange(previous);
   const nextStart = !range.error && dateKey(range.end) === draft.date ? timeKey(range.end) : "18:00";
@@ -259,6 +265,7 @@ export async function savePlanningShift(
   restaurantId,
   draft,
   range,
+  mealTake,
 ) {
   if (
     !restaurantId ||
@@ -270,7 +277,7 @@ export async function savePlanningShift(
   const collection = planningShiftCollection(apiUrl, restaurantId, draft.employeeId);
   const payload = shiftPayload(draft, range);
   const { data } = draft.shiftId
-    ? await http.put(`${collection}/${draft.shiftId}`, payload)
+    ? await http.put(`${collection}/${draft.shiftId}`, { ...payload, ...(mealTake !== undefined && { mealTake }) })
     : await http.post(collection, payload);
   return data.shifts;
 }

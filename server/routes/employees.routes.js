@@ -28,7 +28,8 @@ const { previewEmployeeErasure, eraseArchivedEmployee } = require("../services/e
 const TimeClockSession = require("../models/time-clock-session.model");
 const { clockPinWriteProblem, provisionInitialClockPin, withClockPinTransaction, workforceHistoryRoster } = require("../services/employees/time-clock-pin.service");
 const { clockTransaction, lockClockEmployees, timeClockConflict } = require("../services/employees/time-clock-write.service");
-const { getEmployeeDisplay } = require("../services/employees/time-clock.service");
+const { getEmployeeDisplay, isValidDateKey } = require("../services/employees/time-clock.service");
+const PersonnelReportInput = require("../models/personnel-report-input.model");
 const RestaurantModel = require("../models/restaurant.model");
 const OwnerModel = require("../models/owner.model");
 const TrainingSession = require("../models/logs/training-session.model");
@@ -54,6 +55,8 @@ const {
 const {
   resolvePlanningAbsence,
 } = require("../services/employees/planning-absence.service");
+const { getAbsenceOptions, isAbsenceAllowed } = require("../services/employees/planning-absence-policy.service");
+const { plannedMealReview, sumMealWindows, validTaken } = require("../services/employees/taken-meals.service");
 const { applyPlanningAction } = require("../services/employees/planning-actions.service");
 const PlanningShiftTemplate = require("../models/planning-shift-template.model");
 const { prepareShiftTemplate, templateNameKey } = require("../services/employees/planning-shift-template.service");
@@ -2314,6 +2317,52 @@ function planningManager(handler) {
 
 const planningActionsPath = "/restaurants/:restaurantId/employees/planning";
 
+router.get(`${planningActionsPath}/pause-suggestion`, planningManager(async (req, res, restaurant, _roster, access) => {
+  if (String(req.user?.restaurantId || "") !== String(restaurant) || access.restaurant.options?.employees !== true) {
+    return res.status(403).json({ message: "Sélectionnez ce restaurant pour consulter ses réglages de planning." });
+  }
+  if (!isValidDateKey(req.query.date)) return res.status(400).json({ message: "Indiquez la date du service." });
+  const rule = await PersonnelReportInput.findOne({ restaurant, employee: null, profile: null, kind: "overtime", date: { $lte: req.query.date },
+    "values.plannedPause": { $exists: true } })
+    .sort({ date: -1 }).select("values.plannedPause").lean();
+  res.set("Cache-Control", "private, no-store");
+  return res.json({ plannedPause: rule?.values?.plannedPause ?? null });
+}));
+
+router.get(`${planningActionsPath}/meal-proposal`, planningManager(async (req, res, restaurant, roster) => {
+  const { employeeId, shiftId } = req.query;
+  if (!toObjectIdOrNull(employeeId) || !toObjectIdOrNull(shiftId) || !roster.has(employeeId)) {
+    return res.status(400).json({ message: "Vérifiez le salarié et le service." });
+  }
+  const employee = await EmployeeModel.findById(employeeId, getRestaurantProfileProjection(restaurant)).lean();
+  const shift = findRestaurantProfile(employee, restaurant)?.shifts?.find(({ _id }) => String(_id) === shiftId);
+  if (!shift || isLeaveShift(shift)) return res.status(404).json({ message: "Service introuvable." });
+  const proposal = await plannedMealReview(restaurant, employeeId, shift);
+  res.set("Cache-Control", "private, no-store");
+  return res.json({ meal: proposal && {
+    proposed: proposal.windows ? sumMealWindows([proposal.windows]) : null,
+    confirmed: shift.mealsTaken ?? (shift.mealWindows ? sumMealWindows([shift.mealWindows]) : null),
+  } });
+}));
+
+router.get("/restaurants/:restaurantId/employees/absence-options", async (req, res) => {
+  try {
+    const restaurant = toObjectIdOrNull(req.params.restaurantId);
+    if (!restaurant) return res.status(400).json({ message: "Restaurant invalide." });
+    const access = await getEmployeesAccessContext(req, restaurant);
+    if (access.error) return res.status(access.error.status).json({ message: access.error.message });
+    if (access.isAccountant || access.restaurant.options?.employees !== true) {
+      return res.status(403).json({ message: "Accès aux motifs d’absence refusé." });
+    }
+    res.set("Cache-Control", "private, no-store");
+    const personal = !access.isManager || req.query?.scope === "personal";
+    return res.json({ types: await getAbsenceOptions(restaurant, { personal }) });
+  } catch (error) {
+    console.error("Erreur de lecture des motifs d’absence :", error);
+    return res.status(500).json({ message: "Impossible de charger les motifs d’absence." });
+  }
+});
+
 const shiftTemplatePath = `${planningActionsPath}/templates`;
 const shiftTemplateFields = "name title position startTime endTime endDayOffset breakMinutes notes";
 
@@ -2723,6 +2772,9 @@ router.post(
           .status(400)
           .json({ message: "Type ou durée d’absence invalide." });
       }
+      if (!await isAbsenceAllowed(restaurantObjectId, absence.absenceType)) {
+        return res.status(409).json({ message: "Ce motif est désactivé pour les nouvelles absences." });
+      }
 
       await ensureRestaurantProfileExists(employeeObjectId, restaurantObjectId);
 
@@ -2936,11 +2988,18 @@ router.put(
           .status(400)
           .json({ message: "Type ou durée d’absence invalide." });
       }
+      if (absence.absenceType !== currentShift.absenceType && !await isAbsenceAllowed(restaurantId, absence.absenceType)) {
+        return res.status(409).json({ message: "Ce motif est désactivé pour les nouvelles absences." });
+      }
       const work = readWorkDetails(
         req.body, currentShift, nextStart, nextEnd,
         normalizePlanningTitle(currentProfile?.snapshot?.post).slice(0, 80), leaveShift,
       );
       if (!work) return res.status(400).json({ message: "Pause, poste ou notes invalides." });
+      const { mealTake } = req.body;
+      if (mealTake !== undefined && (leaveShift || (mealTake !== "proposed" && !validTaken(mealTake)))) {
+        return res.status(400).json({ message: "Vérifiez la quantité de repas de ce service." });
+      }
 
       const checkOverlap = datesChanged || leaveShift !== isLeaveShift(currentShift);
       const overlap = checkOverlap && findShiftConflict(currentProfile, nextStart, nextEnd, {
@@ -2960,7 +3019,29 @@ router.put(
       }
 
       const updatedEmployee = await withPlanningWrite(restaurantObjectId,
-        [currentShift, { start: nextStart, end: nextEnd }], (session) => EmployeeModel.findOneAndUpdate(
+        [currentShift, { start: nextStart, end: nextEnd }], async (session) => {
+        const path = "restaurantProfiles.$[profile].shifts.$[shift]";
+        const clear = {};
+        const meals = {};
+        if (mealTake !== undefined) {
+          const review = await plannedMealReview(restaurantObjectId, employeeObjectId, {
+            _id: shiftObjectId, start: nextStart, end: nextEnd, breakMinutes: work.breakMinutes,
+          }, session);
+          if (!review || (mealTake === "proposed" && !review.windows)) {
+            throw planningError(409, "La proposition a changé ou un pointage existe pour ce service. Actualisez le planning.");
+          }
+          if (mealTake === "proposed") {
+            meals[`${path}.mealWindows`] = review.windows;
+            clear[`${path}.mealsTaken`] = 1;
+          } else {
+            meals[`${path}.mealsTaken`] = mealTake;
+            clear[`${path}.mealWindows`] = 1;
+          }
+        } else {
+          if (datesChanged || work.breakMinutes !== currentShift.breakMinutes || leaveShift) clear[`${path}.mealWindows`] = 1;
+          if (leaveShift || planningDayKey(new Date(currentShift.start)) !== planningDayKey(nextStart)) clear[`${path}.mealsTaken`] = 1;
+        }
+        return EmployeeModel.findOneAndUpdate(
         {
           _id: employeeObjectId,
           restaurants: restaurantObjectId,
@@ -2976,6 +3057,7 @@ router.put(
         },
         {
           $set: {
+            ...meals,
             "restaurantProfiles.$[profile].shifts.$[shift].title": leaveShift
               ? ""
               : nextTitle,
@@ -2999,6 +3081,7 @@ router.put(
             }),
             ...(leaveShift && { "restaurantProfiles.$[profile].shifts.$[shift].seriesId": null }),
           },
+          ...(Object.keys(clear).length && { $unset: clear }),
           $inc: { __v: 1 },
         },
         {
@@ -3011,7 +3094,8 @@ router.put(
           runValidators: true,
           session,
         },
-      ));
+      );
+      });
 
       if (!updatedEmployee) {
         return res.status(409).json({
@@ -3408,6 +3492,11 @@ router.post(
 
       const candidate = readLeaveRequest(req.body || {});
       if (!candidate) return res.status(400).json({ message: "Vérifiez les dates, les horaires et le motif de la demande." });
+      if (!await isAbsenceAllowed(restaurantId, candidate.absenceType, {
+        personal: !accessContext.isManager || req.query?.scope === "personal",
+      })) {
+        return res.status(409).json({ message: "Ce motif n’est pas disponible pour les nouvelles demandes." });
+      }
 
       let emp = await EmployeeModel.findById(employeeId);
       if (!emp || !employeeWorksInRestaurant(emp, restaurantId)) {
@@ -3582,6 +3671,11 @@ router.put(
       if (editing) {
         const candidate = readLeaveRequest(req.body || {});
         if (!candidate) return res.status(400).json({ message: "Vérifiez les dates, les horaires et le motif de la demande." });
+        if (candidate.absenceType !== lr.absenceType && !await isAbsenceAllowed(restaurantId, candidate.absenceType, {
+          personal: !accessContext.isManager || req.query?.scope === "personal",
+        })) {
+          return res.status(409).json({ message: "Ce motif n’est pas disponible pour les nouvelles demandes." });
+        }
         if (findActiveLeaveRequestConflict(profile, candidate.start, candidate.end, { excludeReqId: lr._id })) {
           return res.status(409).json({ message: "Une demande de congé existe déjà sur cette période." });
         }

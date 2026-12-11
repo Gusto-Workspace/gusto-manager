@@ -12,6 +12,9 @@ function auditSupportRequest(req, res, user) {
   res[supportAuditAttached] = true;
   res.once("finish", () => {
     const route = req.route?.path;
+    if (res.statusCode < 400 && req.method === "POST" && route === "/restaurants/:restaurantId/callsense/customer-identities") return;
+    if (res.statusCode === 204 && req.method === "DELETE" && route === "/restaurants/:restaurantId/time-clock/devices/:deviceId") return;
+    if (res.statusCode === 201 && req.method === "POST" && route === "/restaurants/:restaurantId/time-clock/devices") return;
     if (res.statusCode < 400 && (typeof route !== "string" || readMethods.has(req.method) && !sensitiveRead.test(route))) return;
     console.info("[support-audit]", {
       ...accountAuditContext(user),

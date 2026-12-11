@@ -65,7 +65,7 @@ export default function TimeClockPinSettings({ restaurant }) {
 
   return (
     <section className="grid gap-4 rounded-2xl border border-darkBlue/10 bg-white/80 p-5 shadow-[0_18px_45px_rgba(19,30,54,0.06)] tablet:p-6">
-      <h2 className="flex items-center gap-2 font-semibold"><KeyRound size={18} />{t("clockPin.title")}</h2>
+      <h2 className="inline-flex h-7 w-fit items-center justify-center gap-2 rounded-full bg-darkBlue/5 px-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-darkBlue"><KeyRound size={14} aria-hidden="true" />{t("clockPin.title")}</h2>
       <p className="text-sm text-darkBlue/70">{t(configured === false ? "clockPin.setup" : "clockPin.description", { restaurant: restaurant.name })}</p>
       <div className="flex flex-wrap items-center gap-2">
         {configured && <>

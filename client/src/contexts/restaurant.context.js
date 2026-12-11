@@ -9,6 +9,7 @@ import { jwtDecode } from "jwt-decode";
 import { createAuthenticatedEventSource } from "@/_assets/utils/authenticated-events";
 import { mergeReservationArrival } from "@/_assets/utils/reservation-arrival";
 import { isTakeAwayOrderVisible } from "@/_assets/utils/take-away-visibility";
+import useAccountProfile from "./use-account-profile";
 
 const EMPTY_UNREAD_BY_MODULE = {
   reservations: 0,
@@ -163,6 +164,7 @@ export default function RestaurantContext() {
   const [dataLoading, setDataLoading] = useState(true);
   const [closeEditing, setCloseEditing] = useState(false);
   const [isAuth, setIsAuth] = useState(false);
+  const accountProfileState = useAccountProfile(isAuth ? userConnected : null);
 
   const [unreadCounts, setUnreadCounts] = useState({
     total: 0,
@@ -2471,6 +2473,7 @@ export default function RestaurantContext() {
   function logout() {
     employeeRestaurantSelectionRef.current = null;
     localStorage.removeItem("token");
+    setUserConnected(null);
 
     if (sseRef.current) {
       sseRef.current.close();
@@ -2589,6 +2592,7 @@ export default function RestaurantContext() {
     takeAwayOrdersLoading: activeTakeAwayPeriodLoading,
     userConnected,
     setUserConnected,
+    ...accountProfileState,
     restaurantsList,
     dataLoading,
     setDataLoading,

@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { conflictKey, filterLeaveRequests, leaveDuration, leaveFormInterval, plannedLeaveDuration, requestCreationTime } from "../src/components/dashboard/employees/leave-requests.utils.mjs";
+import { conflictKey, filterLeaveRequests, leaveDuration, leaveFormInterval, plannedLeaveDuration, requestCreationTime, visibleLeaveRequests } from "../src/components/dashboard/employees/leave-requests.utils.mjs";
 
 const first = {
   person: { id: "first", name: "Élodie Martin" },
   request: { status: "pending", start: "2026-12-30T23:00:00Z", end: "2027-01-02T22:59:59Z", absenceType: "paid_leave" },
 };
+
+test("leave requests reveal twenty more without changing the order or losing the last page", () => {
+  const requests = Array.from({ length: 43 }, (_, id) => ({ id }));
+  const firstPage = visibleLeaveRequests(requests, 1);
+  assert.deepEqual(firstPage.items.map(({ id }) => id), Array.from({ length: 20 }, (_, id) => id));
+  assert.equal(firstPage.remaining, 23);
+  assert.equal(visibleLeaveRequests(requests, 2).remaining, 3);
+  assert.deepEqual(visibleLeaveRequests(requests, 3), { items: requests, remaining: 0 });
+  assert.equal(visibleLeaveRequests([], 1).remaining, 0);
+});
 
 test("the table combines accent-insensitive search, category, employee and overlapping Paris dates", () => {
   const second = { person: { id: "second", name: "Camille Fictif" }, request: { ...first.request, absenceType: null } };

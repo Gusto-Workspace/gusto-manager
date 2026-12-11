@@ -673,7 +673,7 @@ export function PlanningGrid({
                         </span>
                         <div>
                           <strong>{employee.name}</strong>
-                          {(target?.weeklyHours || hasContractHours) ? <small>
+                          {target?.isDayForfait ? <small>{t("planning:counters.dayForfait")}</small> : (target?.weeklyHours || hasContractHours) ? <small>
                             {target?.weeklyHours ?? employment.contractualValue} {label(target?.weeklyHours || employment.contractualUnit === "week" ? "weeklyHours" : "monthlyHours")}
                           </small> : null}
                           {Number.isFinite(counter?.balance) && <span className={styles.hoursCounter}>
@@ -682,7 +682,11 @@ export function PlanningGrid({
                           {Number.isFinite(counter?.annualRemaining) && <span className={styles.hoursCounter}>
                             {t("planning:counters.annual")} {counter.annualRemaining < 0 ? "−" : ""}{formatPlanningDuration(Math.abs(counter.annualRemaining))}
                           </span>}
+                          {Number.isFinite(counter?.dayForfaitRemaining) && <span className={styles.hoursCounter}>
+                            {t("planning:counters.dayForfaitRemaining", { count: counter.dayForfaitRemaining })}
+                          </span>}
                           {counters && target?.hasCounter && !Number.isFinite(counter?.balance) && !Number.isFinite(counter?.annualRemaining) &&
+                            !Number.isFinite(counter?.dayForfaitRemaining) &&
                             <span className={styles.hoursCounter}>{t("planning:counters.unavailable")}</span>}
                         </div>
                       </div>

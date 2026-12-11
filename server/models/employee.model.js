@@ -102,6 +102,8 @@ const shiftSchema = new mongoose.Schema({
   },
   mealCount: { type: Number, default: 0, min: 0 },
   mealPeriods: { type: [String], default: [] },
+  mealsTaken: { type: Number, min: 0, max: 100 },
+  mealWindows: { type: [{ _id: false, key: String, quantity: Number }], default: undefined },
   breakMinutes: { type: Number, default: 0, min: 0, validate: Number.isInteger },
   position: { type: String, default: null, trim: true, maxlength: MAX_SHIFT_POST },
   notes: { type: String, default: "", maxlength: MAX_SHIFT_NOTES },
