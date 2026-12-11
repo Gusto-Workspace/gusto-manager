@@ -109,7 +109,8 @@ export function weeklyReportPresentation(hours, status) {
       : status?.needsValidation ? "Pointages manquants ou à valider"
         : breakdown?.needsReview ? "Volume du temps partiel à vérifier"
           : source && status?.missingContractVolume ? "Volume hebdomadaire du contrat à renseigner"
-            : source && status?.missingContractStart ? "Date de début du contrat à renseigner" : null,
+            : source && status?.missingContractStart ? "Date de début du contrat à renseigner"
+              : source && status?.monthlyContractVolume ? "Le volume est déclaré au mois. Le calcul hebdomadaire est indisponible." : null,
   };
 }
 export const reportGroupLabels = {

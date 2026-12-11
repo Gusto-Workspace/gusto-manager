@@ -380,10 +380,10 @@ function buildDetails(report) {
       premiums.filter(({ key }) => /^(extra|complement)\d+$/.test(key)).sort((a, b) => Number(a.key.startsWith("complement")) - Number(b.key.startsWith("complement"))),
       specialHeaders, proposals);
     rows.push(...items.map(({ cells }) => line(cells)));
-    for (const { date, message } of item.notes || []) {
+    for (const { date, message, level } of item.notes || []) {
       const row = [employee.firstname, employee.lastname, values.payrollCode];
       row[8] = date ? dateCell(date) : null;
-      row[9] = "À vérifier";
+      row[9] = level === "info" ? "Information" : "À vérifier";
       row[16] = message;
       rows.push(line(row));
     }

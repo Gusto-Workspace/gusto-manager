@@ -243,16 +243,21 @@ function ReportTable({ report, open, toggle, onEdit, owner }) {
                           contractType, weeklyHours != null && `${formatReportValue(weeklyHours, "hours")}/sem.`,
                           hourlyRate != null && `${formatReportValue(hourlyRate, "number")} €/h`].filter(Boolean).join(" · ")}</li>)}</ul>
                     </details>}
-                    {notes.length > 0 && <details className="mt-1 text-xs font-normal">
-                      <summary className="cursor-pointer font-medium text-blue">À vérifier</summary>
-                      <ul className="grid gap-1 pt-1">{notes.map(({ section, date, sessionId, message }) => {
-                        const link = section === "clock" ? { pathname: `${directoryPath}/time-clock`,
-                          query: { from: report.from, to: report.to, employeeId: employee.id, date, sessionId } }
-                          : section === "contract" ? former ? null : `${directoryPath}/${employee.id}`
-                            : owner && section !== "meals" ? { pathname: `${directoryPath}/settings`, query: { section: section === "rules" ? "report" : section } } : null;
-                        return <li key={message}>{link ? <Link className="text-blue underline" href={link}>{message}</Link> : message}</li>;
-                      })}</ul>
-                    </details>}
+                    {[false, true].map((informational) => {
+                      const items = notes.filter(({ level }) => (level === "info") === informational);
+                      const label = informational ? "Information" : "À vérifier";
+                      return items.length > 0 && <details key={label} className="mt-1 text-xs font-normal">
+                        <summary className="cursor-pointer font-medium text-blue">{label}</summary>
+                        <ul className="grid gap-1 pt-1">{items.map(({ section, date, sessionId, message }) => {
+                          const link = informational ? null
+                            : section === "clock" ? { pathname: `${directoryPath}/time-clock`,
+                              query: { from: report.from, to: report.to, employeeId: employee.id, date, sessionId } }
+                              : section === "contract" ? former ? null : `${directoryPath}/${employee.id}`
+                                : owner && section !== "meals" ? { pathname: `${directoryPath}/settings`, query: { section: section === "rules" ? "report" : section } } : null;
+                          return <li key={message}>{link ? <Link className="text-blue underline" href={link}>{message}</Link> : message}</li>;
+                        })}</ul>
+                      </details>;
+                    })}
                   </div>
                   {["planned", "gross", "paid"].some((key) => values[key] != null) && (
                     <button type="button" aria-label={`Voir les heures de ${employee.firstname} ${employee.lastname} sur la période`}

@@ -905,9 +905,12 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
     for (const week of weeks) {
       const worked = workedWeeks.get(week.key);
       const rule = overtime.find(({ date }) => date <= week.from)?.values;
+      const noWeeklyVolume = worked?.hourlyRegime && !worked.volumeKnown
+        ? worked.days.filter(({ contractual }) => contractual <= 0) : [];
+      const missingContractVolume = noWeeklyVolume.some(({ date }) => !(contractAt(date)?.monthlyHours > 0));
       weekStatus[week.key] = { partialPeriod: week.periodFrom !== week.from || week.periodTo !== week.to, source: rule?.enabled ? rule.source : null,
         overlap: Boolean(worked?.payrollOverlap), needsValidation: Boolean(worked?.needsValidation && !worked?.payrollOverlap),
-        missingContractVolume: worked ? !worked.volumeKnown : values.weeklyHours == null,
+        missingContractVolume, monthlyContractVolume: noWeeklyVolume.length > 0 && !missingContractVolume,
         missingContractStart: worked ? worked.missingContractStart : !values.contractStart };
       // The complete week sets the threshold. Only additions inside the report are exported.
       const visibleDays = [...(worked?.days || [])].filter(({ date }) => from <= date && to >= date);
@@ -1137,8 +1140,21 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
         : `droits à régulariser au plus tard le ${deadline}`) : `droits et mouvements à rapprocher pour l’échéance du ${deadline}`;
       notes.push({ section: "counters", message: `Jours fériés garantis de ${year} : ${message}.` });
     }
-    if (!Object.hasOwn(values, "skello:averageHourlyRate") && !daysOnly) {
-      notes.push({ section: "contract", message: "Taux horaire brut moyen de la période à valider." });
+    if (!isExtra && visibleContracts.length) {
+      const hasImportedAverage = Object.hasOwn(values, "skello:averageHourlyRate");
+      const rates = new Set(visibleContracts.map(({ hourlyRate }) => hourlyRate).filter((rate) => rate != null));
+      const missingPay = visibleContracts.some(({ hourlyRate, grossSalary }) => hourlyRate == null && grossSalary == null);
+      if (missingPay && !hasImportedAverage) {
+        notes.push({ section: "contract", message: "Rémunération de référence non renseignée sur tout ou partie de la période." });
+      }
+      if (values.hourlyRate == null && rates.size > 1) {
+        const average = hasImportedAverage ? "" : " Taux horaire brut moyen indisponible sur cette période.";
+        notes.push({ section: "contract", level: "info",
+          message: `Plusieurs taux horaires bruts s’appliquent sur la période. Consultez les taux datés.${average}` });
+      } else if (values.hourlyRate == null && rates.size === 1 && !missingPay) {
+        notes.push({ section: "contract", level: "info",
+          message: "Le taux horaire brut ne couvre pas toute la période. Consultez les conditions datées." });
+      }
     }
     if (values.counterEnd != null && (weeks.at(-1).to > to || weeks.at(-1).to >= asOf)) {
       notes.push({ section: "counters", message: "Le solde d’heures inclut les semaines terminées et les mouvements saisis à la date du rapport." });
@@ -1171,8 +1187,15 @@ function buildPersonnelReport({ restaurant, restaurantId, employees, sessions, a
       if (visibleDayCycle && visibleDayCycle.values.end <= closedThrough && !values.dayForfaitInterviewOn) {
         notes.push({ section: "counters", message: "Forfait en jours : date de l’entretien annuel de suivi à vérifier." });
       }
-    } else if (values.weeklyHours == null && employment.contractualUnit !== "month") {
-      notes.push({ section: "contract", message: "Volume hebdomadaire du contrat à renseigner" });
+    } else if (values.weeklyHours == null && visibleContracts.length) {
+      if (visibleContracts.some(({ weeklyHours, monthlyHours }) => !(weeklyHours > 0 || monthlyHours > 0))) {
+        notes.push({ section: "contract", message: "Volume hebdomadaire du contrat à renseigner" });
+      } else {
+        const message = visibleContracts.some(({ weeklyHours }) => weeklyHours > 0)
+          ? "Plusieurs volumes contractuels s’appliquent sur la période. Consultez les volumes datés."
+          : "Le volume contractuel est exprimé au mois. Le calcul hebdomadaire est indisponible.";
+        notes.push({ section: "contract", level: "info", message });
+      }
     }
     if (overlaps.length) notes.push({ section: "clock", date: overlaps[0].date, sessionId: overlaps[0].sessionId,
       message: "Des heures rémunérées se chevauchent. Les calculs concernés sont indisponibles." });

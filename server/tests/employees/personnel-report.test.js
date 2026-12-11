@@ -97,18 +97,21 @@ test("the declared hourly rate is not labelled as a mean or as a verified contra
   const [summary] = parseXlsxSheets(buildPersonnelReportWorkbook(result));
   assert.equal(summary.rows[3][summary.rows[2].indexOf(rate.label)], 14.25);
   assert.ok(!summary.rows[2].some((label) => /taux horaire brut moyen/i.test(label)));
+  assert.ok(!result.rows[0].notes.some(({ message }) => /taux horaire|rémunération de référence/i.test(message)));
 });
 
 test("a Skello period average applies only to the same report period", () => {
-  const employee = profileEmployee();
+  const employee = profileEmployee([], [], { contractualUnit: "week", contractualValue: 35 });
   const from = "2026-11-01", to = "2026-11-30";
   const source = input("historicalWork", to, { source: "skello", version: 2, period: { from, to },
     summary: { averageHourlyRate: 16.25 } });
-  const run = (range) => report({ employee, inputs: [source], ...range }).rows[0];
+  const baseRate = input("contract", "-", { hourlyRate: 14.25 });
+  const run = (range) => report({ employee, inputs: [source, baseRate], ...range }).rows[0];
   assert.equal(run({ from, to }).values["skello:averageHourlyRate"], 16.25);
   const combined = run({ from: "2026-10-01", to });
   assert.equal(combined.values["skello:averageHourlyRate"], undefined);
-  assert.ok(combined.notes.some(({ message }) => /taux horaire brut moyen.*valider/i.test(message)));
+  assert.equal(combined.values.hourlyRate, 14.25);
+  assert.ok(!combined.notes.some(({ message }) => /taux horaire brut moyen.*valider/i.test(message)));
 });
 
 test("a dated pay amendment retains both known rates without supplying a period average", () => {
@@ -126,9 +129,40 @@ test("a dated pay amendment retains both known rates without supplying a period 
   assert.equal(combined.rows[0].values.hourlyRate, null);
   assert.equal(combined.rows[0].values.weeklyHours, 35);
   assert.deepEqual(combined.rows[0].contractRates.map(({ hourlyRate }) => hourlyRate), [14.5, 16]);
-  const [, details] = parseXlsxSheets(buildPersonnelReportWorkbook(combined));
-  assert.ok(details.rows.flat().includes(14.5));
-  assert.ok(details.rows.flat().includes(16));
+  const [, card, details] = parseXlsxSheets(buildPersonnelReportWorkbook(combined));
+  assert.ok(card.rows.flat().includes(14.5));
+  assert.ok(card.rows.flat().includes(16));
+  const info = combined.rows[0].notes.find(({ message }) => message.startsWith("Plusieurs taux horaires bruts"));
+  assert.equal(info?.level, "info");
+  assert.match(info.message, /taux horaire brut moyen indisponible/i);
+  assert.ok(details.rows.some((row) => row[9] === "Information" && row[16] === info.message));
+});
+
+test("contract notes distinguish missing terms from a known monthly volume and salary", () => {
+  const from = "2026-11-02", to = "2026-11-08";
+  const inputs = [input("overtime", from, { ...overtimeRules, source: "planning" })];
+  const employee = (employment) => profileEmployee(workWeek(from, [7]), [], employment);
+  const run = (employment, terms = {}) => report({ employee: employee(employment), from, to,
+    inputs: [...inputs, input("contract", "-", terms)] });
+  const missing = run({ contractType: "CDI" });
+  assert.equal(missing.rows[0].weekStatus["2026-W45"].missingContractVolume, true);
+  const missingMessages = missing.rows[0].notes.filter(({ message }) => /volume hebdomadaire|rémunération de référence/i.test(message));
+  assert.equal(missingMessages.length, 2);
+  assert.ok(missingMessages.every(({ level }) => level !== "info"));
+  const [, , missingDetails] = parseXlsxSheets(buildPersonnelReportWorkbook(missing));
+  assert.ok(missingMessages.every(({ message }) => missingDetails.rows.some((row) => row[9] === "À vérifier" && row[16] === message)));
+
+  const monthly = run({ contractType: "CDI", contractualUnit: "month", contractualValue: 151.67 }, { grossSalary: 2300 });
+  const [{ notes, values, weekStatus }] = monthly.rows;
+  assert.equal(values.weeklyHours, null);
+  assert.equal(values.monthlyHours, 151.67);
+  assert.equal(weekStatus["2026-W45"].missingContractVolume, false);
+  assert.equal(weekStatus["2026-W45"].monthlyContractVolume, true);
+  assert.ok(!notes.some(({ message }) => /à renseigner|taux horaire brut moyen/i.test(message) && /hebdomadaire|rémunération|taux horaire/i.test(message)));
+  const info = notes.find(({ message }) => message.startsWith("Le volume contractuel est exprimé au mois"));
+  assert.equal(info?.level, "info");
+  const [, , monthlyDetails] = parseXlsxSheets(buildPersonnelReportWorkbook(monthly));
+  assert.ok(monthlyDetails.rows.some((row) => row[9] === "Information" && row[16] === info.message));
 });
 
 test("a dated salary amendment preserves the previous monthly salary and leaves a mixed period unknown", () => {
@@ -168,10 +202,17 @@ test("a dated amendment applies its complete terms only from its effective day",
   assert.deepEqual([run("2026-11-15").weeklyHours, run("2026-11-15").grossSalary, run("2026-11-15").post], [35, 2200, "Cuisine"]);
   assert.deepEqual([run("2026-11-16").weeklyHours, run("2026-11-16").grossSalary, run("2026-11-16").post], [39, 2500, "Chef"]);
   assert.equal(run("2026-11-16").monthlyHours, 169);
-  const [mixed] = report({ employee, inputs, from: "2026-11-15", to: "2026-11-16" }).rows;
+  const result = report({ employee, inputs, from: "2026-11-15", to: "2026-11-16" });
+  const [mixed] = result.rows;
   assert.equal(mixed.values.weeklyHours, null);
   assert.deepEqual(mixed.contractRates.map(({ grossSalary, weeklyHours, post }) => [grossSalary, weeklyHours, post]),
     [[2200, 35, "Cuisine"], [2500, 39, "Chef"]]);
+  assert.ok(!mixed.notes.some(({ message }) => /volume hebdomadaire.*renseigner/i.test(message)));
+  const info = mixed.notes.find(({ message }) => message.startsWith("Plusieurs volumes contractuels"));
+  assert.equal(info?.level, "info");
+  const [summary, , details] = parseXlsxSheets(buildPersonnelReportWorkbook(result));
+  assert.equal(summary.rows[3][2] ?? "", "");
+  assert.ok(details.rows.some((row) => row[9] === "Information" && row[16] === info.message));
 });
 
 test("a new contract closes an overlapping previous contract only after explicit confirmation", () => {
