@@ -511,6 +511,8 @@ async function fetchCapturedBankHoldFallbackTransactions({
         return formatChargeForDashboard({
           charge: {
             ...(charge || {}),
+            amount: charge?.amount ?? paymentIntent.amount,
+            amount_captured: charge?.amount_captured ?? paymentIntent.amount_received,
             id:
               chargeId ||
               `captured-bank-hold-${normalizedReservation.reservationId || paymentIntentId}`,
@@ -714,6 +716,9 @@ function formatChargeForDashboard({
   const fallbackCustomerLabel =
     getStripeCustomerLabel(charge) || "Non renseigné";
 
+  const capturedCents = isBankHoldTransaction || matchedReservation
+    ? charge.amount_captured ?? matchedReservation?.bankHold?.capturedAmountCents
+    : undefined;
   const commonPayload = {
     id: charge.id,
     paymentIntentId,
@@ -722,7 +727,7 @@ function formatChargeForDashboard({
     date: balanceTx?.created || charge.created,
     customer: fallbackCustomerLabel,
     grossAmount: (
-      Number((balanceTx?.amount ?? charge?.amount) || 0) / 100
+      Number(capturedCents ?? balanceTx?.amount ?? charge?.amount ?? 0) / 100
     ).toFixed(2),
     feeAmount: (Number(balanceTx?.fee || 0) / 100).toFixed(2),
     netAmount: (Number(balanceTx?.net || 0) / 100).toFixed(2),
@@ -821,9 +826,10 @@ function formatChargeForDashboard({
       ...(matchedReservation?.bankHold || {}),
       paymentIntentId,
       status: String(matchedReservation?.bankHold?.status || "captured"),
+      capturedAmountCents: capturedCents,
       amountTotal:
         matchedReservation?.bankHold?.amountTotal ??
-        Number((balanceTx?.amount ?? charge?.amount) || 0) / 100,
+        Number((charge?.amount ?? balanceTx?.amount) || 0) / 100,
     },
   };
 }

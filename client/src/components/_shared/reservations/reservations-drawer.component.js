@@ -769,7 +769,7 @@ export default function ReservationsDrawerComponent({
                 <div className="px-4 pb-4">
                   <div className="grid grid-cols-1 gap-2 text-sm text-darkBlue/80">
                     <div className="flex items-start justify-between gap-3">
-                      <span className="text-darkBlue/50">Montant</span>
+                      <span className="text-darkBlue/50">Montant initial</span>
                       <span className="font-medium text-darkBlue">
                         {formatCurrency(
                           bankHold?.amountTotal || 0,
@@ -778,6 +778,12 @@ export default function ReservationsDrawerComponent({
                       </span>
                     </div>
 
+                    {bankHold?.capturedAmountCents != null && (
+                      <div className="font-medium text-darkBlue">
+                        Prélevé {formatCurrency(bankHold.capturedAmountCents / 100, bankHold.currency || "eur")}
+                        {bankHold.captureMode === "partial" && " · Solde libéré"}
+                      </div>
+                    )}
                     <div className="flex items-start justify-between gap-3">
                       <span className="text-darkBlue/50">Autorisée le</span>
                       <span className="font-medium text-darkBlue text-right">

@@ -95,6 +95,7 @@ export default function RestaurantsPage(props) {
             setRestaurants={adminContext.setRestaurantsList}
             loading={adminContext.restaurantsLoading}
             isAdmin={adminContext.canManageClients}
+            canDelete={adminContext.isSuperAdmin}
           />
         </div>
 

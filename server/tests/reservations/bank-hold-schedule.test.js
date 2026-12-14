@@ -20,6 +20,22 @@ const now = new Date("2026-11-15");
 const applies = (config, day, time, clock = now) =>
   holdApplies(config, new Date(day), time, hours, clock);
 
+test("le seuil se cumule avec les dates et services de Paris", () => {
+  const appliesTo = (config, guests, time = "17:00", day = schedule.start) =>
+    holdApplies({ ...config, min_guests: 6 }, day, time, hours, now, guests);
+  for (const guests of [4, 6, 10]) {
+    const required = guests >= 6;
+    assert.equal(appliesTo({ enabled: false }, guests), false);
+    assert.equal(appliesTo({ enabled: true }, guests, "12:00", "2027-03-29"), required);
+    assert.equal(appliesTo(enabled, guests), required);
+    assert.equal(appliesTo(enabled, guests, "05:59"), required);
+    assert.equal(appliesTo(enabled, guests, "06:00"), false);
+    assert.equal(appliesTo(enabled, guests, "16:59"), false);
+    assert.equal(appliesTo(enabled, guests, "20:00", "2027-03-29"), false);
+    assert.equal(appliesTo({ enabled: true, schedule: { ...schedule, services: ["15:00-16:00"] } }, guests, "15:30"), required);
+  }
+});
+
 test("anciennes configurations permanentes et désactivées", () => {
   assert.equal(applies({ enabled: true }, "2027-03-29", "12:00"), true);
   assert.equal(applies({ enabled: false }, "2027-03-28", "21:00"), false);

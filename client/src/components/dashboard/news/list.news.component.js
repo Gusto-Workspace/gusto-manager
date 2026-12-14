@@ -1,4 +1,4 @@
-import { useState, useContext, useEffect } from "react";
+import { useState, useContext, useEffect, useRef } from "react";
 import { useRouter } from "next/router";
 import Image from "next/image";
 
@@ -29,9 +29,9 @@ import { DndContext, closestCenter } from "@dnd-kit/core";
 import { arrayMove, SortableContext, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 
-function SortableArticle({ item, className, children, disabled }) {
+function SortableArticle({ item, className, children }) {
   const { setNodeRef, setActivatorNodeRef, attributes, listeners, transform, transition, isDragging } =
-    useSortable({id:item._id, disabled});
+    useSortable({id:item._id});
   return (
     <article ref={setNodeRef} className={"relative " + className}
       style={{transform: CSS.Transform.toString(transform), transition, zIndex: isDragging ? 1 : undefined}}>
@@ -48,24 +48,47 @@ export default function ListNewsComponent(props) {
   const { t } = useTranslation("news");
   const router = useRouter();
   const { restaurantContext } = useContext(GlobalContext);
-  const [savingOrder, setSavingOrder] = useState(false);
+  const [order, setOrder] = useState(null);
+  const saving = useRef(false);
+  const queued = useRef(null);
   const [orderError, setOrderError] = useState("");
-  const ids = (props.news || []).map((item) => item._id);
+  const articles = new Map((props.news || []).map((item) => [item._id, item]));
+  // Seul l'ordre est local. Les mises à jour de contenu restent visibles.
+  const ids = order?.length === articles.size && order.every((id) => articles.has(id))
+    ? order : [...articles.keys()];
   async function reorder({active, over}) {
-    if (!over || active.id === over.id || savingOrder) return;
+    if (!over || active.id === over.id || !articles.has(active.id) || !articles.has(over.id)) return;
     const restaurantId = restaurantContext.restaurantData._id;
-    setSavingOrder(true);
+    queued.current = arrayMove(ids, ids.indexOf(active.id), ids.indexOf(over.id));
+    setOrder(queued.current);
     setOrderError("");
+    if (saving.current) return;
+    saving.current = true;
+    let confirmed = ids;
     try {
-      const {data} = await axios.put(
-        `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/news/order`,
-        {ids:arrayMove(ids, ids.indexOf(active.id), ids.indexOf(over.id))},
-      );
-      restaurantContext.setRestaurantData((prev) => prev?._id === restaurantId ? {...prev,news:data.news} : prev);
+      while (queued.current) {
+        const next = queued.current;
+        queued.current = null;
+        const { data } = await axios.put(
+          `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/news/order`,
+          { ids: next },
+        );
+        confirmed = data.news.map((item) => item._id);
+        const savedIds = confirmed;
+        restaurantContext.setRestaurantData((prev) => {
+          if (prev?._id !== restaurantId) return prev;
+          const current = new Map(prev.news.map((item) => [item._id, item]));
+          if (current.size !== savedIds.length || savedIds.some((id) => !current.has(id))) return prev;
+          return { ...prev, news: savedIds.map((id) => current.get(id)) };
+        });
+      }
+      setOrder(confirmed);
     } catch {
-      setOrderError("Classement non enregistré. Rechargez la liste puis réessayez.");
+      queued.current = null;
+      setOrder(confirmed);
+      setOrderError("Classement non enregistré. Le dernier ordre confirmé a été restauré.");
     } finally {
-      setSavingOrder(false);
+      saving.current = false;
     }
   }
   const [now, setNow] = useState(Date.now);
@@ -209,12 +232,13 @@ export default function ListNewsComponent(props) {
           {orderError && <p role="alert" className="text-red">{orderError}</p>}
           <SortableContext items={ids}>
         <div className="grid grid-cols-1 midTablet:grid-cols-2 desktop:grid-cols-3 gap-6">
-          {props.news.map((data) => {
+          {ids.map((id) => {
+            const data = articles.get(id);
             const scheduled = Date.parse(data.scheduledAt) > now;
             const isVisible = data.visible !== false && !scheduled;
 
             return (
-              <SortableArticle key={data._id} item={data} className={cardCls} disabled={savingOrder}>
+              <SortableArticle key={data._id} item={data} className={cardCls}>
                 {/* Header carte : titre + badge + séparateur */}
                 <div className="flex flex-col items-center gap-2">
                   <h2 className="text-base tablet:text-lg font-semibold text-darkBlue text-center text-balance min-h-[40px] flex items-center justify-center px-9">

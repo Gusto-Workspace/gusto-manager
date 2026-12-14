@@ -4,7 +4,7 @@ const multer = require("multer");
 const { hkdfSync } = require("node:crypto");
 const { DateTime } = require("luxon");
 const authenticateAdmin = require("../middleware/authenticate-admin");
-const { requireSuperAdmin } = authenticateAdmin;
+const { requireAdminRole } = authenticateAdmin;
 const { authenticateCommercial } = require("../middleware/authenticate-commercial");
 const { allowPasswordAttempt } = require("../middleware/limit-login");
 const Account = require("../models/commercial-account.model");
@@ -334,8 +334,8 @@ function installIntegration(path, isAdmin) {
     res.sendStatus(204);
   }));
   router.route(`${entry}/purge`)
-    .get(requireSuperAdmin, handle(async (req, res) => res.json(await purgeOperationalData(req))))
-    .post(requireSuperAdmin, handle(async (req, res) => {
+    .get(requireAdminRole, handle(async (req, res) => res.json(await purgeOperationalData(req))))
+    .post(requireAdminRole, handle(async (req, res) => {
       if (process.env.COMMERCIAL_OPERATIONAL_PURGE_ENABLED !== "1") throw problem(409, "La purge opérationnelle est désactivée.");
       if (req.body?.confirmation !== "PURGER") throw problem(400, "Confirmation de purge requise.");
       await purgeOperationalData(req, true);
@@ -938,7 +938,7 @@ router.post(`${admin}/conflicts/:id/resolve`, handle(async (req, res) => {
 
 router.get(`${admin}/registry`, handle(async (_req, res) => res.json({ ready: await registryReady() })));
 
-router.post(`${admin}/registry/initialize`, requireSuperAdmin, handle(async (_req, res) => {
+router.post(`${admin}/registry/initialize`, requireAdminRole, handle(async (_req, res) => {
   if (await registryReady()) return res.json({ ready: true });
   const fields = "name address phone email website";
   for await (const restaurant of Restaurant.find().select(fields).lean().cursor()) {

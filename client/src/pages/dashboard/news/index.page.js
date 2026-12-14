@@ -83,6 +83,7 @@ export default function NewsPage(props) {
                  />
             ) : (
               <ListNewsComponent
+                key={restaurantContext.restaurantData?._id}
                 news={restaurantContext?.restaurantData?.news}
               />
             )}

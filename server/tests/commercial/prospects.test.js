@@ -70,10 +70,10 @@ after(async () => {
   await mongoose.disconnect();
 });
 
-test("l’initialisation est réservée au super-admin et couvre les restaurants actuels et futurs", async () => {
+test("l’initialisation est accessible aux deux rôles administratifs et couvre les restaurants actuels et futurs", async () => {
   const path = "/admin/commerciaux/crm/registry/initialize";
   assert.equal((await request("/commercial/prospects", tokens.a, "POST", profile("Premier"))).status, 503);
-  assert.equal((await request(path, tokens.admin, "POST")).status, 403);
+  assert.equal((await request(path, tokens.admin, "POST")).status, 200);
   assert.equal((await request(path, tokens.superAdmin, "POST")).status, 200);
   assert.equal((await request(path, tokens.superAdmin, "POST")).status, 200);
   const existing = profile("Client initial", "10 rue Basilic");

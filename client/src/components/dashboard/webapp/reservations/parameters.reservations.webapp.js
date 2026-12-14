@@ -869,10 +869,15 @@ export default function ParametersReservationComponent(props) {
         setHoldError("");
         const bhe = Boolean(bank_hold_enabled);
         const amount = Number(bank_hold_amount_per_person || 0);
+        if (!Number.isSafeInteger(hold.minGuests) || hold.minGuests < 1) {
+          setHoldError("Le seuil doit être un nombre entier positif.");
+          return;
+        }
 
         partial = {
           bank_hold: {
             enabled: bhe,
+            min_guests: hold.minGuests,
             schedule: hold.mode === "period"
               ? {start:hold.start, end:hold.end, services:hold.services}
               : null,
@@ -1224,7 +1229,6 @@ export default function ParametersReservationComponent(props) {
         {/* --- Bloc: Empreinte bancaire --- */}
         <div id="reservation-parameters-bank-hold" tabIndex={-1}>
           <BankHoldParametersComponent
-            restaurant={restaurantContext.restaurantData}
             setValue={setValue}
             error={holdError}
             register={register}

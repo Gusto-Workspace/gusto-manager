@@ -136,16 +136,52 @@ test("la bascule fictive remplace les deux rôles et invalide les sessions préc
   assert.equal((await request("/admin/owners", { token: adminToken })).status, 200);
 });
 
-test("l’admin gère l’abonnement existant et les mutations d’identité sont réservées au super-admin", async () => {
-  for (const [method, path] of [
-    ["POST", "/admin/add-owner"], ["PUT", `/admin/owners/${owner._id}`], ["DELETE", `/admin/owners/${owner._id}`],
-    ["POST", "/admin/add-restaurant"], ["PUT", `/admin/restaurants/${restaurant._id}`],
-    ["DELETE", `/admin/restaurants/${restaurant._id}`], ["GET", `/admin/restaurants/${restaurant._id}/stripe-key`],
-  ]) assert.equal((await request(path, { token: adminToken, method })).status, 403);
-  assert.equal((await request(`/admin/restaurants/${restaurant._id}/stripe-key`, { token: superToken })).status, 200);
+test("les deux administrateurs gèrent les clients, sans élévation ni arrêt par un admin", async (t) => {
+  const stripe = require("stripe")();
+  stripe.customers.del = async (id) => ({ id, deleted: true });
+  t.after(() => { delete stripe.customers.del; });
+  t.mock.method(stripe.customers, "create", async () => ({ id: "cus_" + new mongoose.Types.ObjectId() }));
+  t.mock.method(stripe.customers, "update", async (id) => ({ id }));
+  for (const token of [adminToken, superToken]) {
+    const role = jwt.decode(token).role;
+    const ownerData = { firstname: "Test", lastname: "Recette", email: email(role + "-owner"),
+      password: fixturePassword, role: "super-admin", phoneNumber: "0101010101" };
+    const created = await request("/admin/add-owner", { token, method: "POST", body: { ownerData } });
+    assert.equal(created.status, 201);
+    const existingOwnerId = created.body.owner._id;
+    const ownerPath = "/admin/owners/" + existingOwnerId;
+    assert.equal((await request(ownerPath, { token, method: "PUT", body: {
+      ownerData: { firstname: "Modifié", role: "super-admin" },
+    } })).status, 200);
+    assert.equal((await Owner.findById(existingOwnerId)).firstname, "Modifié");
+    const restaurantData = { name: "Essai " + role, email: email(role + "-resto"), phone: "0101010101",
+      address: { line1: "2 rue Test", zipCode: "75001", city: "Paris" }, options: { news: true } };
+    const added = await request("/admin/add-restaurant", { token, method: "POST", body: { restaurantData, existingOwnerId } });
+    assert.equal(added.status, 201);
+    const path = "/admin/restaurants/" + added.body.restaurant._id;
+    restaurantData.options.news = false;
+    assert.equal((await request(path, { token, method: "PUT", body: { restaurantData, existingOwnerId } })).status, 200);
+    assert.equal((await Restaurant.findById(added.body.restaurant._id)).options.news, false);
+    assert.equal((await request(path + "/stripe-key", { token })).status, 200);
+    for (const url of [path, ownerPath]) {
+      const result = await request(url, { method: "DELETE", token });
+      assert.equal(result.status, role === "admin" ? 403 : 200);
+    }
+  }
+  for (const mode of ["period_end", "immediate", "unknown", undefined]) {
+    assert.equal((await request("/admin/subscriptions/sub_fixture/cancel", { token: adminToken, method: "POST",
+      body: { mode, role: "super-admin", cancel_at_period_end: true } })).status, 403);
+  }
+  for (const account of [admin, superAdmin]) {
+    assert.equal((await request("/admin/owners/" + account._id, { token: adminToken, method: "PUT",
+      body: { ownerData: { role: "super-admin", email: email("intrus") } } })).status, 404);
+    const reloaded = await Admin.findById(account._id);
+    assert.equal(reloaded.role, account === admin ? "admin" : "super-admin");
+    assert.equal(reloaded.email, account.email);
+  }
   assert.equal((await request("/admin/create-setup-intent", { token: adminToken, method: "POST",
     body: { restaurantId: String(restaurant._id) } })).status, 200);
-  assert.equal((await request("/admin/update-subscription-payer-sepa", { token: adminToken, method: "POST" })).status, 403);
+  assert.equal((await request("/admin/update-subscription-payer-sepa", { token: adminToken, method: "POST", body: {} })).status, 400);
   assert.deepEqual(stripeCalls, ["setup.create"]);
 });
 

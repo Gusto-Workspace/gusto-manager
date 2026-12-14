@@ -617,7 +617,7 @@ export default function ListReservationsWebapp(props) {
       });
   }
 
-  function captureBankHold() {
+  function captureBankHold(amountCents) {
     if (!selectedReservation) return;
 
     setIsProcessing(true);
@@ -628,7 +628,7 @@ export default function ListReservationsWebapp(props) {
     axios
       .post(
         `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${props.restaurantData?._id}/reservations/${selectedReservation._id}/bank-hold/capture`,
-        {},
+        { amountCents },
         {
           headers: {
             Authorization: `Bearer ${token}`,
@@ -691,7 +691,7 @@ export default function ListReservationsWebapp(props) {
       });
   }
 
-  function handleConfirmAction() {
+  function handleConfirmAction(amountCents) {
     if (!selectedReservation) return;
 
     if (actionType === "delete") {
@@ -725,7 +725,7 @@ export default function ListReservationsWebapp(props) {
     }
 
     if (actionType === "capture_bank_hold") {
-      captureBankHold();
+      captureBankHold(amountCents);
       return;
     }
 
@@ -944,6 +944,8 @@ export default function ListReservationsWebapp(props) {
       <ConfirmModalReservationsWebapp
         isOpen={isConfirmationModalOpen}
         onClose={closeModal}
+        key={`${props.restaurantData?._id}-${selectedReservation?._id}-${actionType}-${isConfirmationModalOpen}`}
+        restaurantId={props.restaurantData?._id}
         onConfirm={handleConfirmAction}
         actionType={actionType}
         reservation={selectedReservation}

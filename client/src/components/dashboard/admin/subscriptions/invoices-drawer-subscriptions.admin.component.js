@@ -500,8 +500,7 @@ export default function InvoicesDrawerSubscriptionsComponent({
                   </button>
                 ) : null}
 
-                {scheduled ? (
-                  <>
+                {scheduled && (
                     <button
                       type="button"
                       onClick={() => onResumeScheduledStop?.(sub.id)}
@@ -524,23 +523,17 @@ export default function InvoicesDrawerSubscriptionsComponent({
                       )}
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => onStop?.(sub)}
-                      className="inline-flex items-center justify-center gap-2 rounded-xl border border-red/20 bg-white px-4 py-3 text-sm font-semibold text-red transition hover:bg-red/5"
-                    >
-                      <Ban className="size-4" />
-                      {t("subscriptions.list.stopNow", "Arrêter immédiatement")}
-                    </button>
-                  </>
-                ) : (
+                )}
+                {onStop && (
                   <button
                     type="button"
                     onClick={() => onStop?.(sub)}
                     className="inline-flex items-center justify-center gap-2 rounded-xl border border-red/20 bg-white px-4 py-3 text-sm font-semibold text-red transition hover:bg-red/5"
                   >
                     <Ban className="size-4" />
-                    {t("subscriptions.list.stop", "Arrêter l’abonnement")}
+                    {scheduled
+                      ? t("subscriptions.list.stopNow", "Arrêter immédiatement")
+                      : t("subscriptions.list.stop", "Arrêter l’abonnement")}
                   </button>
                 )}
               </div>

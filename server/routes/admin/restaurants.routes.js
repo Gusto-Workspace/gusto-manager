@@ -5,7 +5,7 @@ const stripe = require("stripe")(process.env.STRIPE_API_SECRET_KEY);
 
 // MIDDLEWARE
 const authenticateAdmin = require("../../middleware/authenticate-admin");
-const { requireSuperAdmin } = require("../../middleware/authenticate-admin");
+const { requireAdminRole, requireSuperAdmin } = require("../../middleware/authenticate-admin");
 const { saveRestaurantWithEstablishment } = require("../../services/commercial/establishments.service");
 
 // MODELS
@@ -127,7 +127,7 @@ async function assertRestaurantTransferBillingIsSafe(restaurant) {
 }
 
 // GET STRIPE KEY FOR A SPECIFIC RESTAURANT
-router.get("/admin/restaurants/:id/stripe-key", requireSuperAdmin, async (req, res) => {
+router.get("/admin/restaurants/:id/stripe-key", requireAdminRole, async (req, res) => {
   const restaurantId = req.params.id;
 
   try {
@@ -172,7 +172,7 @@ router.get("/admin/restaurants", async (req, res) => {
 // REPLACE A RESTAURANT DISH CARD FROM AN XLSX FILE
 router.post(
   "/admin/restaurants/:id/dishes/import",
-  requireSuperAdmin,
+  requireAdminRole,
   uploadDishCard,
   async (req, res) => {
     try {
@@ -214,7 +214,7 @@ router.post(
 );
 
 // ADD RESTAURANT
-router.post("/admin/add-restaurant", requireSuperAdmin, async (req, res) => {
+router.post("/admin/add-restaurant", requireAdminRole, async (req, res) => {
   const { restaurantData, ownerData, existingOwnerId, stripeSecretKey } =
     req.body;
 
@@ -336,7 +336,7 @@ router.post("/admin/add-restaurant", requireSuperAdmin, async (req, res) => {
 });
 
 // UPDATE RESTAURANT
-router.put("/admin/restaurants/:id", requireSuperAdmin, async (req, res) => {
+router.put("/admin/restaurants/:id", requireAdminRole, async (req, res) => {
   const { restaurantData, ownerData, existingOwnerId, stripeSecretKey } =
     req.body;
 

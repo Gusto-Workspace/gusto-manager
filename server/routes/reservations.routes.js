@@ -2505,7 +2505,7 @@ async function prepareBankHoldMove({
       "Modifiez séparément le statut et le créneau de la réservation.",
     );
   const parameters = restaurant.reservationsSettings || {};
-  const cfg = getBankHoldConfig(restaurant, parameters, date, time);
+  const cfg = getBankHoldConfig(restaurant, parameters, date, time, guests);
   // Une dispense accordée en saisie manuelle reste applicable si le créneau
   // précédent était déjà soumis à empreinte.
   const waived =
@@ -2517,6 +2517,7 @@ async function prepareBankHoldMove({
         parameters,
         existing.reservationDate,
         existing.reservationTime,
+        existing.numberOfGuests,
       ).enabled);
   const required = cfg.enabled && cfg.amountPerPerson > 0 && !waived;
   if (!required && !hold?.enabled) {
@@ -2782,6 +2783,10 @@ async function updateReservationDetailsInternal({
     nextDate?.getTime() !== existingDate?.getTime() ||
     nextTime !== existingTime;
   const touchesGuests = nextGuests !== existingGuests;
+  const minimum = parameters.bank_hold?.min_guests ?? 1;
+  const crossesThreshold = touchesGuests &&
+    (nextGuests >= minimum) !== (existingGuests >= minimum);
+  const reviewGuarantee = touchesDateTime || crossesThreshold;
 
   let candidateDate = nextDate;
   let candidateTime = nextTime;
@@ -3126,12 +3131,13 @@ async function updateReservationDetailsInternal({
     const guard = {_id:reservationId,restaurant_id:restaurantId,status:existing.status,
       "bankHold.manualOperation":null,"bankHold.moveReleaseTarget":null,"bankHold.processingLockedAt":null};
     if (existing.bankHold?.manualOperation || existing.bankHold?.processingLockedAt ||
-        (!touchesDateTime && existing.bankHold?.moveReleaseTarget)) {
+        (!reviewGuarantee && existing.bankHold?.moveReleaseTarget)) {
       throw conflict("Opération bancaire en cours. Terminez-la ou reprenez le report initial.");
     }
     if (hasReservationDate) guard.reservationDate = existing.reservationDate;
+    if (touchesGuests) guard.updatedAt = existing.updatedAt ?? null;
     let actionUrl = null;
-    if (touchesDateTime) {
+    if (reviewGuarantee) {
       Object.assign(guard, {
         updatedAt:existing.updatedAt ?? null, status:existing.status,
         reservationDate:existing.reservationDate, reservationTime:existing.reservationTime,
@@ -3145,7 +3151,7 @@ async function updateReservationDetailsInternal({
       releasedTarget = guard["bankHold.moveReleaseTarget"];
       if (releasedTarget) await renewReservationDayLock(dayLock);
     }
-    const shouldRefreshReminder24h = touchesDateTime || statusExplicit;
+    const shouldRefreshReminder24h = reviewGuarantee || statusExplicit;
 
     if (shouldRefreshReminder24h) {
       const nextStatus = String(nextUpdateData.status ?? existing.status);
@@ -3181,7 +3187,7 @@ async function updateReservationDetailsInternal({
     const updatedReservation = await query;
 
     if (!updatedReservation) {
-      if ((hasReservationDate || touchesDateTime) && await ReservationModel.exists({ _id: reservationId, restaurant_id: restaurantId })) {
+      if ((hasReservationDate || touchesDateTime || touchesGuests) && await ReservationModel.exists({ _id: reservationId, restaurant_id: restaurantId })) {
         throw createReservationRouteError(
           409,
           "Réservation ou empreinte modifiée. Vérifiez son état et réessayez le même report.",
@@ -3282,7 +3288,7 @@ async function updateReservationStatusInternal({
       (prevStatus === "AwaitingBankHold" && !["Canceled","Rejected"].includes(nextStatus))) {
     throw conflict("Terminez d’abord l’opération bancaire ou le report en cours.");
   }
-  const statusGuard = { _id:reservationId,restaurant_id:restaurantId,status:prevStatus,updatedAt:reservation.updatedAt ?? null,
+  const statusGuard = { _id:reservation._id,restaurant_id:reservation.restaurant_id,status:prevStatus,updatedAt:reservation.updatedAt ?? null,
     "bankHold.manualOperation":null,"bankHold.moveReleaseTarget":null,"bankHold.processingLockedAt":null };
 
   const previousReservationSlot = {
@@ -3543,7 +3549,10 @@ async function updateReservationStatusInternal({
 
     if (ARRIVAL_HISTORY_STATUSES.includes(nextStatus)) {
       reservation.$where = statusGuard;
-      await reservation.save();
+      reservation = await reservation.save().catch((error) => {
+        if (error instanceof mongoose.Error.DocumentNotFoundError) return null;
+        throw error;
+      });
     } else {
       await reservation.validate();
       const changes = reservation.getChanges();
@@ -3556,13 +3565,13 @@ async function updateReservationStatusInternal({
         },
         { new: true },
       ).select("+arrivedAt +arrivalRevision");
-      if (!reservation) {
-        throw createReservationRouteError(
-          409,
-          "La réservation a changé. Réessayez avec son statut actuel.",
-          "RESERVATION_CHANGED",
-        );
-      }
+    }
+    if (!reservation) {
+      throw createReservationRouteError(
+        409,
+        "La réservation a changé. Réessayez avec son statut actuel.",
+        "RESERVATION_CHANGED",
+      );
     }
 
     let customerId = reservation.customer || null;
@@ -3610,6 +3619,7 @@ function getBankHoldConfig(
   parameters,
   reservationDateUTC,
   reservationTime,
+  numberOfGuests,
 ) {
   const enabled = holdApplies(
     parameters?.bank_hold,
@@ -3617,6 +3627,8 @@ function getBankHoldConfig(
     reservationTime,
     parameters?.bank_hold?.schedule &&
       getReservationDayHours({ restaurant, parameters, reservationDateUTC }),
+    new Date(),
+    numberOfGuests,
   );
   const amountPerPerson = Math.max(
     0,
@@ -3678,7 +3690,7 @@ function buildBankHoldPlan({
   reservationTime,
   numberOfGuests,
 }) {
-  const cfg = getBankHoldConfig(restaurant, parameters, reservationDateUTC, reservationTime);
+  const cfg = getBankHoldConfig(restaurant, parameters, reservationDateUTC, reservationTime, numberOfGuests);
   const stripeSecretKey = getRestaurantStripeSecretKey(restaurant);
 
   const amountTotal = computeBankHoldAmountTotal(
@@ -4704,7 +4716,7 @@ async function finalizePublicBankHoldReservation({
   };
 }
 
-async function captureReservationBankHold({ restaurantId, reservationId }) {
+async function captureReservationBankHold({ restaurantId, reservationId, preview, amountCents }) {
   const reservation = await ReservationModel.findById(reservationId);
   if (!reservation) {
     throw new Error("Réservation introuvable.");
@@ -4747,11 +4759,48 @@ async function captureReservationBankHold({ restaurantId, reservationId }) {
     type: "reservation_bank_hold_payment",
   });
 
-  const paymentIntent = await runManualBankHold(reservation,stripe,"capture",() =>
-    stripe.paymentIntents.capture(paymentIntentId, {
+  const hold = reservation.bankHold;
+  if (hold.manualOperation === "release" || hold.processingLockedAt)
+    throw conflict("Une autre opération bancaire est en cours.");
+  const intent = await stripe.paymentIntents.retrieve(paymentIntentId);
+  if (
+    intent.id !== paymentIntentId || intent.currency !== "eur" ||
+    intent.capture_method !== "manual" ||
+    (hold.stripeCustomerId && intent.customer !== hold.stripeCustomerId) ||
+    (intent.metadata?.reservationId && intent.metadata.reservationId !== String(reservation._id)) ||
+    (intent.metadata?.restaurantId && intent.metadata.restaurantId !== String(reservation.restaurant_id)) ||
+    (!hold.stripeCustomerId && !(intent.metadata?.reservationId && intent.metadata?.restaurantId))
+  ) throw conflict("Cette autorisation Stripe ne correspond pas à la réservation.");
+
+  // Une capture peut avoir abouti chez Stripe avant une panne de sauvegarde.
+  const confirmed = intent.status === "succeeded" && hold.manualOperation === "capture";
+  if (!confirmed && intent.status !== "requires_capture")
+    throw conflict("Cette autorisation n’est plus disponible chez Stripe.");
+  const availableCents = confirmed ? intent.amount_received : intent.amount_capturable;
+  const pendingCents = hold.pendingCaptureCents ??
+    (hold.manualOperation === "capture" ? intent.amount : null);
+  const minimumCents = 50;
+  if (!Number.isSafeInteger(availableCents) || availableCents < minimumCents ||
+      (pendingCents != null && pendingCents > availableCents))
+    throw conflict("Montant Stripe indisponible ou incohérent. Vérifiez l’empreinte.");
+  if (preview) return { availableCents, minimumCents, pendingCents, confirmed };
+
+  const cents = amountCents === undefined ? availableCents : amountCents;
+  if (!Number.isSafeInteger(cents) || cents < minimumCents || cents > availableCents)
+    throw new Error("Montant invalide. Vérifiez le minimum de 0,50 € et le montant disponible.");
+  if (pendingCents != null && cents !== pendingCents)
+    throw conflict("Reprenez uniquement le montant du prélèvement en attente.");
+  if (amountCents === undefined && cents !== Math.round(hold.amountTotal * 100))
+    throw conflict("Montant modifié. Rechargez la réservation avant de confirmer.");
+
+  const paymentIntent = await runManualBankHold(reservation, stripe, "capture", () =>
+    confirmed ? intent : stripe.paymentIntents.capture(paymentIntentId, {
+      amount_to_capture: cents,
       metadata: bankHoldMetadata,
-    },{idempotencyKey:"capture-reservation-"+paymentIntentId}));
-  if (paymentIntent.status !== "succeeded") throw conflict("Capture non confirmée. Vérifiez Stripe avant de réessayer.");
+    }, { idempotencyKey: "capture-reservation-" + paymentIntentId + "-" + cents }), cents);
+  if (paymentIntent.id !== paymentIntentId || paymentIntent.status !== "succeeded" ||
+      paymentIntent.amount_received !== cents || paymentIntent.amount_capturable !== 0)
+    throw conflict("Capture non confirmée. Vérifiez Stripe avant de réessayer.");
 
   const latestChargeId = String(paymentIntent?.latest_charge || "").trim();
   if (latestChargeId) {
@@ -4773,6 +4822,8 @@ async function captureReservationBankHold({ restaurantId, reservationId }) {
 
   reservation.bankHold.status = "captured";
   reservation.bankHold.capturedAt = new Date();
+  reservation.bankHold.capturedAmountCents = paymentIntent.amount_received;
+  reservation.bankHold.captureMode = paymentIntent.amount_received < paymentIntent.amount ? "partial" : "full";
   reservation.bankHold.lastError = "";
 
   await reservation.save();
@@ -4895,6 +4946,7 @@ router.put(
       if (Object.hasOwn(parameters, "bank_hold")) {
         const hold = parameters.bank_hold;
         if (!hold || typeof hold !== "object" || Array.isArray(hold) ||
+            (Object.hasOwn(hold, "min_guests") && (!Number.isSafeInteger(hold.min_guests) || hold.min_guests < 1)) ||
             (Object.hasOwn(hold, "enabled") && typeof hold.enabled !== "boolean")) {
           return res.status(400).json({message:"Paramètres d’empreinte invalides."});
         }
@@ -4902,7 +4954,11 @@ router.put(
         if (nextBankHold.schedule != null) {
           const settings = { ...existing, ...parameters };
           const days = settings.same_hours_as_restaurant ? restaurant.opening_hours : settings.reservation_hours;
-          if (!validSchedule(nextBankHold.schedule, [...(days || []), ...(settings.exceptional_openings || [])]) ||
+          const previous = existing.bank_hold?.schedule;
+          const unchanged = previous && previous.start === nextBankHold.schedule.start &&
+            previous.end === nextBankHold.schedule.end &&
+            JSON.stringify(previous.services) === JSON.stringify(nextBankHold.schedule.services);
+          if ((!unchanged && !validSchedule(nextBankHold.schedule, [...(days || []), ...(settings.exceptional_openings || [])])) ||
               !Number.isFinite(nextBankHold.amount_per_person) || nextBankHold.amount_per_person <= 0) {
             return res.status(400).json({message:"Vérifiez les dates, les services sélectionnés et le montant de l’empreinte."});
           }
@@ -6938,7 +6994,7 @@ router.post(
             customer: null,
             status: "Confirmed",
             source: "dashboard",
-            bankHold: { waived: !requestBankHold && getBankHoldConfig(restaurant,parameters,normalizedDay,normalizedTime).enabled },
+            bankHold: { waived: !requestBankHold && getBankHoldConfig(restaurant,parameters,normalizedDay,normalizedTime,normalizedGuests).enabled },
             pendingExpiresAt: null,
 
             ...buildReminder24hFields({
@@ -7119,30 +7175,30 @@ router.post(
 /* ---------------------------------------------------------
    CAPTURE BANK HOLD
 --------------------------------------------------------- */
-router.post(
-  "/restaurants/:id/reservations/:reservationId/bank-hold/capture",
-  authenticateToken,
-  authorizeReservationAccess,
-  async (req, res) => {
-    const { id: restaurantId, reservationId } = req.params;
+async function handleBankHoldCapture(req, res) {
+  const { id: restaurantId, reservationId } = req.params;
+  const preview = req.method === "GET" || req.method === "HEAD";
+  if (!preview && (Array.isArray(req.body) ||
+      Object.keys(req.body || {}).some((key) => key !== "amountCents"))) {
+    return res.status(400).json({ message: "Montant attendu en centimes." });
+  }
+  try {
+    res.set("Cache-Control", "no-store");
+    return res.json(await captureReservationBankHold({
+      restaurantId, reservationId, preview, amountCents: req.body?.amountCents,
+    }));
+  } catch (error) {
+    return res.status(error.code === "BANK_HOLD_CONFLICT" ? 409 : 400).json({
+      message: error.type || error.name !== "Error"
+        ? "Vérification bancaire interrompue. Rouvrez l’empreinte pour vérifier son état avant de réessayer."
+        : error.message,
+    });
+  }
+}
 
-    try {
-      const result = await captureReservationBankHold({
-        restaurantId,
-        reservationId,
-      });
-
-      return res.status(200).json(result);
-    } catch (error) {
-      console.error("Error capturing reservation bank hold:", error);
-
-      return res.status(400).json({
-        message:
-          error?.message || "Impossible de capturer l’empreinte bancaire.",
-      });
-    }
-  },
-);
+router.route("/restaurants/:id/reservations/:reservationId/bank-hold/capture")
+  .get(authenticateToken, authorizeReservationAccess, handleBankHoldCapture)
+  .post(authenticateToken, authorizeReservationAccess, handleBankHoldCapture);
 
 /* ---------------------------------------------------------
    RELEASE BANK HOLD

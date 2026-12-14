@@ -660,11 +660,20 @@ export default function PaymentsDrawerDashboardComponent({
                   icon={CreditCard}
                   label={t?.("payments.bankHoldAmount", "Montant capturé")}
                   value={formatCurrency(
-                    transaction.bankHold.amountTotal,
+                    transaction.bankHold.capturedAmountCents != null
+                      ? transaction.bankHold.capturedAmountCents / 100
+                      : transaction.bankHold.amountTotal,
                     transaction.bankHold.currency || transaction.currency,
                   )}
                 />
 
+                {transaction.bankHold.capturedAmountCents < Math.round(transaction.bankHold.amountTotal * 100) && (
+                  <DetailRow
+                    icon={CreditCard}
+                    label="Autorisation initiale · solde libéré"
+                    value={formatCurrency(transaction.bankHold.amountTotal, transaction.bankHold.currency || transaction.currency)}
+                  />
+                )}
                 <DetailRow
                   icon={Calendar}
                   label={t?.("payments.capturedAt", "Capturée le")}

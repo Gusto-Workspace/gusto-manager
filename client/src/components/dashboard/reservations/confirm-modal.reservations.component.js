@@ -1,10 +1,40 @@
 import { useEffect, useState } from "react";
+import axios from "axios";
 import { AlertTriangle, CheckCircle2, Trash2, X } from "lucide-react";
 
 const CLOSE_MS = 220;
+const euros = (cents) => (cents / 100).toLocaleString("fr-FR", {
+  style: "currency", currency: "EUR",
+});
+
+function parseCents(value) {
+  const match = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(value.trim());
+  return match ? Number(match[1] + (match[2] || "").padEnd(2, "0")) : null;
+}
 
 export default function ConfirmModalReservationsComponent(props) {
   const [visible, setVisible] = useState(false);
+  const [preview, setPreview] = useState(null);
+  const [partial, setPartial] = useState(false);
+  const [amount, setAmount] = useState("");
+  const isCaptureBankHold = props.actionType === "capture_bank_hold";
+  const reservationId = props.reservation?._id;
+  useEffect(() => {
+    if (!props.isOpen || !isCaptureBankHold) return;
+    const controller = new AbortController();
+    axios.get(
+      `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${props.restaurantId}/reservations/${reservationId}/bank-hold/capture`,
+      {
+        headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
+        signal: controller.signal,
+      },
+    ).then(({ data }) => setPreview(data)).catch((error) => {
+      if (!controller.signal.aborted) setPreview({
+        error: error.response?.data?.message || "Vérification Stripe indisponible.",
+      });
+    });
+    return () => controller.abort();
+  }, [props.isOpen, isCaptureBankHold, props.restaurantId, reservationId]);
 
   useEffect(() => {
     if (!props.isOpen) return;
@@ -31,7 +61,9 @@ export default function ConfirmModalReservationsComponent(props) {
     props.actionType === "cancel" || props.actionType === "canceled";
   const isReject =
     props.actionType === "reject" || props.actionType === "rejected";
-  const isCaptureBankHold = props.actionType === "capture_bank_hold";
+  const cents = preview?.pendingCents ?? (partial ? parseCents(amount) : preview?.availableCents);
+  const valid = Number.isSafeInteger(cents) && cents >= preview?.minimumCents &&
+    cents <= preview?.availableCents && (!partial || cents < preview.availableCents);
   const isReleaseBankHold = props.actionType === "release_bank_hold";
   const isNoShow = props.actionType === "no_show";
 
@@ -61,9 +93,12 @@ export default function ConfirmModalReservationsComponent(props) {
     content = `La réservation de ${name} sera marquée comme refusée. Elle sera supprimée automatiquement selon le délai configuré dans les paramètres de réservation (6 mois par défaut). Vous pouvez la repasser en confirmée entre-temps si besoin.`;
     confirmLabel = props.isProcessing ? "Chargement..." : "Refuser";
   } else if (isCaptureBankHold) {
-    title = "Capturer l’empreinte bancaire";
-    content = `Le montant de l’empreinte bancaire sera débité sur la carte de ${name}. Cette action est irréversible.`;
-    confirmLabel = props.isProcessing ? "Chargement..." : "Capturer";
+    title = "Prélever l’empreinte bancaire";
+    content = preview?.confirmed
+      ? "Stripe a déjà confirmé le paiement. Terminez l’enregistrement sans nouveau débit."
+      : `Carte de ${name}. Le prélèvement est définitif et libère le solde éventuel.`;
+    confirmLabel = props.isProcessing ? "En cours…" : !valid ? "Confirmer"
+      : (preview.confirmed ? "Enregistrer " : preview.pendingCents ? "Reprendre " : "Confirmer le débit de ") + euros(cents);
   } else if (isReleaseBankHold) {
     title = "Libérer l’empreinte bancaire";
     content = `L’autorisation bancaire de ${name} sera libérée sans débit. Cette action est irréversible.`;
@@ -111,7 +146,7 @@ export default function ConfirmModalReservationsComponent(props) {
       <div
         className={`
           absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2
-          w-[92vw] max-w-[520px]
+          w-[92vw] max-w-[520px] max-h-[90dvh] overflow-y-auto
           rounded-3xl border border-darkBlue/10 bg-lightGrey
           shadow-[0_25px_80px_rgba(19,30,54,0.25)]
           transform transition-all duration-200
@@ -153,6 +188,46 @@ export default function ConfirmModalReservationsComponent(props) {
           </button>
         </div>
 
+        {isCaptureBankHold && (
+          <fieldset disabled={props.isProcessing} className="px-5 mt-4 space-y-3 text-sm text-darkBlue">
+            {!preview ? <p>Vérification auprès de Stripe…</p> : preview.error ? (
+              <p role="alert" className="text-red">{preview.error}</p>
+            ) : (
+              <>
+                <p className="font-semibold">
+                  {preview.confirmed ? "Déjà prélevé" : "Montant disponible"} · {euros(preview.availableCents)}
+                </p>
+                {preview.pendingCents ? (
+                  <p>Prélèvement à finaliser de {euros(preview.pendingCents)}.</p>
+                ) : (
+                  <>
+                    <label className="flex items-center gap-2">
+                      <input type="radio" name="capture" checked={!partial} onChange={() => setPartial(false)} />
+                      Prélever la totalité
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input type="radio" name="capture" checked={partial} onChange={() => setPartial(true)}
+                        disabled={preview.minimumCents >= preview.availableCents} />
+                      Prélever partiellement
+                    </label>
+                    {partial && (
+                      <label className="block">
+                        Montant en euros
+                        <input className="block w-full rounded-xl border p-3 mt-1" inputMode="decimal"
+                          value={amount} onChange={(event) => setAmount(event.target.value)} />
+                        <span aria-live="polite">
+                          {valid ? `Solde libéré après prélèvement · ${euros(preview.availableCents - cents)}`
+                            : `De ${euros(preview.minimumCents)} à ${euros(preview.availableCents - 1)}, deux décimales maximum.`}
+                        </span>
+                      </label>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+          </fieldset>
+        )}
+
         {/* Error */}
         {props.error ? (
           <div className="px-5 mt-4">
@@ -186,8 +261,8 @@ export default function ConfirmModalReservationsComponent(props) {
                                 }
                 ${props.isProcessing ? "opacity-70 cursor-not-allowed" : ""}
               `}
-              onClick={props.onConfirm}
-              disabled={props.isProcessing}
+              onClick={() => props.onConfirm(isCaptureBankHold ? cents : undefined)}
+              disabled={props.isProcessing || (isCaptureBankHold && !valid)}
               type="button"
             >
               {confirmLabel}

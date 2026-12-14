@@ -375,6 +375,9 @@
   color: #233e7b;
 }
 .shift {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -393,6 +396,12 @@
 }
 .shift:hover {
   background: color-mix(in srgb, var(--employee-accent) 19%, white);
+}
+.shift[data-drag-selected="true"] {
+  background: #dceaff;
+  outline: 2px solid #2865ce;
+  outline-offset: 1px;
+  cursor: grabbing;
 }
 .shiftTime,
 .shiftMeta > span {

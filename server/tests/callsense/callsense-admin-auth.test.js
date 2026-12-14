@@ -59,9 +59,9 @@ test("consultation SIP : confirmation, absence de cache et limitation par admini
     return { response, headers };
   }
   try {
-    assert.equal((await request(true, "admin")).response.code, 403);
+    assert.equal((await request(true, "seller")).response.code, 403);
     const denied = await request(false); assert.equal(denied.response.code, 400); assert.equal(reads, 0); assert.match(denied.headers["Cache-Control"], /no-store/);
-    const first = await request(true), second = await request(true); assert.equal(first.response.code, 200); assert.equal(second.response.code, 200); assert.equal(reads, 2); assert.match(first.headers["Cache-Control"], /no-store/);
+    const first = await request(true, "admin"), second = await request(true); assert.equal(first.response.code, 200); assert.equal(second.response.code, 200); assert.equal(reads, 2); assert.match(first.headers["Cache-Control"], /no-store/);
     for (let i = 0; i < 7; i++) await request(true);
     const limited = await request(true); assert.equal(limited.response.code, 429); assert.equal(reads, 9); assert.match(limited.headers["Cache-Control"], /no-store/);
   } finally { provisioning.revealSip = original; }

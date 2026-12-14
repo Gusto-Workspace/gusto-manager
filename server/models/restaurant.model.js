@@ -141,6 +141,7 @@ const reservationBankHoldSchema = new mongoose.Schema(
       default: null,
     },
     amount_per_person: { type: Number, min: 0, default: 0 },
+    min_guests: { type: Number, min: 1, default: 1, validate: Number.isSafeInteger },
   },
   { _id: false },
 );

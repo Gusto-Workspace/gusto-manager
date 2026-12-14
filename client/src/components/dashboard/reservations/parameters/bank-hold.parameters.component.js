@@ -5,7 +5,6 @@ import { CreditCard, Save, Check, Loader2, Info } from "lucide-react";
 export default function BankHoldParametersComponent({
   register,
   setValue,
-  restaurant,
   error,
   watch,
   errors,
@@ -29,29 +28,14 @@ export default function BankHoldParametersComponent({
     hold.end && hold.end < today && !saveUI?.dirty && hold.mode !== "always";
   const mode = expired ? "off" : hold.mode;
   const enabled = mode !== "off";
-  const settings = restaurant?.reservationsSettings || {};
-  const days = settings.same_hours_as_restaurant
-    ? restaurant?.opening_hours
-    : settings.reservation_hours;
-  const ranges = new Set(
-    [...(days || []), ...(settings.exceptional_openings || [])]
-      .filter((day) => !day.isClosed)
-      .flatMap((day) => day.hours || [])
-      .map(({ open, close }) => open + "-" + close),
-  );
   const options = [
     ["all", "Tous les services"],
     ["lunch", "Midi (6 h à 17 h)"],
     ["dinner", "Soir (17 h à 6 h)"],
-    ...[...ranges].sort().map((key) => [key, key.replace("-", " – ")]),
   ];
-  for (const service of hold.services) {
-    if (!options.some(([key]) => key === service)) {
-      options.push([service, service + " (horaire supprimé, à décocher)"]);
-    }
-  }
+  const legacy = hold.services.filter((key) => !options.some(([value]) => value === key));
   function toggleService(key, checked) {
-    const other = hold.services.filter((v) => v !== "all" && v !== key);
+    const other = hold.services.filter((v) => v !== "all" && v !== key && !legacy.includes(v));
     setValue(
       "hold.services",
       key === "all" ? ["all"] : checked ? [...other, key] : other,
@@ -162,7 +146,7 @@ export default function BankHoldParametersComponent({
             {mode === "period" && (
               <div className="mt-3 flex flex-col gap-3 text-sm">
                 <label>
-                  Début inclus (Paris)
+                  Début inclus
                   <input
                     type="date"
                     min={today}
@@ -171,7 +155,7 @@ export default function BankHoldParametersComponent({
                   />
                 </label>
                 <label>
-                  Fin incluse (Paris)
+                  Fin incluse
                   <input
                     type="date"
                     min={hold.start || today}
@@ -183,6 +167,11 @@ export default function BankHoldParametersComponent({
                   <legend className="font-semibold mb-2">
                     Services concernés
                   </legend>
+                  {legacy.length > 0 && (
+                    <p className="mb-2 text-sm text-amber-800">
+                      Anciens horaires conservés ({legacy.join(", ")}). Modifier les services remplacera ces horaires.
+                    </p>
+                  )}
                   {options.map(([key, label]) => (
                     <label key={key} className="flex items-center gap-2">
                       <input
@@ -198,7 +187,7 @@ export default function BankHoldParametersComponent({
                 </fieldset>
                 <p className={hint}>
                   Les heures après minuit restent rattachées au service de la
-                  veille. Les plages précises suivent les horaires configurés.
+                  veille.
                 </p>
               </div>
             )}
@@ -221,6 +210,15 @@ export default function BankHoldParametersComponent({
           </div>
 
           <div className="rounded-2xl border border-darkBlue/10 bg-white/60 p-3">
+            <label className="mb-4 block font-semibold text-darkBlue">
+              Demander une empreinte bancaire à partir de
+              <span className="mt-2 flex items-center gap-2 font-normal">
+                <input type="number" min="1" step="1" className={inputBase + " w-24"}
+                  {...register("hold.minGuests", { valueAsNumber: true, min: 1 })}
+                  disabled={!enabled || !stripeReady} />
+                personnes
+              </span>
+            </label>
             <p className="font-semibold text-darkBlue">
               Montant par personne (€)
             </p>
