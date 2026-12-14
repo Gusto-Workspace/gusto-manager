@@ -197,6 +197,27 @@ test("l’autorisation expirée ou le refus certain libère le verrou, le résul
   }
 });
 
+test("capture partielle, un timeout est réconcilié uniquement sur la même autorisation", async (t) => {
+  const r = new Reservation({ bankHold: active });
+  const result = { ...pi, status: "succeeded", amount_received: 2012, amount_capturable: 0 };
+  const writes = [];
+  t.mock.method(Reservation, "updateOne", async (filter, update) => {
+    writes.push({ filter, update });
+    return { matchedCount: 1 };
+  });
+  const api = { paymentIntents: { retrieve: async () => result } };
+  const captured = await runManualBankHold(r, api, "capture", async () => {
+    throw new Error("timeout");
+  }, 2012);
+  assert.equal(captured.amount_received, 2012);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].filter["bankHold.pendingCaptureCents"], null);
+  assert.equal(writes[0].update.$set["bankHold.pendingCaptureCents"], 2012);
+  assert.equal(r.$where["bankHold.pendingCaptureCents"], 2012);
+  assert.equal(r.bankHold.pendingCaptureCents, null);
+  assert.equal(r.bankHold.amountTotal, 40);
+});
+
 test("aucune opération financière en cas de report concurrent", async (t) => {
   t.mock.method(Reservation, "updateOne", async () => ({ matchedCount: 0 }));
   let called = false;

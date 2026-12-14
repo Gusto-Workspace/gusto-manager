@@ -240,14 +240,13 @@ export default function ListRestaurantsAdminComponent(props) {
                           <Pencil className="size-4 text-darkBlue/70" />
                         </button>
 
-                        <button
+                        {props.canDelete && (<button
                           onClick={() => setRestaurantToDelete(restaurant._id)}
                           className="inline-flex items-center justify-center rounded-xl border border-red/20 bg-red/10 hover:bg-red/15 transition p-2 disabled:opacity-25"
                           aria-label={t("buttons.delete")}
-                          disabled={!props?.isAdmin}
                         >
                           <Trash2 className="size-4 text-red" />
-                        </button>
+                        </button>)}
                       </div>
                     )}
                   </div>
@@ -300,8 +299,7 @@ export default function ListRestaurantsAdminComponent(props) {
                     </div>
                   </div>
 
-                  {/* ✅ OVERLAY confirmation (inset) */}
-                  <div
+                  {props.canDelete && <div
                     className={`
                       absolute inset-0 z-10
                       transition-opacity duration-200
@@ -374,7 +372,7 @@ export default function ListRestaurantsAdminComponent(props) {
                         </button>
                       </div>
                     </div>
-                  </div>
+                  </div>}
                 </li>
               );
             })}

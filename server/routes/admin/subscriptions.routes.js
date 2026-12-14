@@ -5,7 +5,7 @@ const crypto = require("crypto");
 
 // MIDDLEWARE
 const authenticateAdmin = require("../../middleware/authenticate-admin");
-const { hasAdminBackofficeAccess, requireSuperAdmin } = authenticateAdmin;
+const { hasAdminBackofficeAccess, requireAdminRole } = authenticateAdmin;
 const RestaurantModel = require("../../models/restaurant.model");
 const DocumentModel = require("../../models/document.model");
 const BillingOperation = require("../../models/billing-operation.model");
@@ -51,19 +51,6 @@ const {
 
 router.use("/admin", authenticateAdmin);
 
-async function billingContextForAdmin(req, options) {
-  if (req.user?.role === "super-admin") return ensureRestaurantStripeCustomer(options);
-
-  const { restaurant, owner } = options.restaurant && options.owner ? options :
-    await loadRestaurantBillingContext(options.restaurantId);
-  const stripeCustomerId = normalizeString(restaurant.stripeCustomerId);
-  if (!stripeCustomerId) {
-    throw Object.assign(new Error("Le super-admin doit d’abord préparer le client Stripe du restaurant."), { statusCode: 409 });
-  }
-  // A back-office admin may manage subscriptions attached to an existing
-  // Stripe customer. Creating, adopting or syncing that customer is privileged.
-  return ensureRestaurantStripeCustomer({ restaurant, owner, createIfMissing: false, syncExisting: false });
-}
 
 router.get(
   "/admin/restaurants/:restaurantId/contract-subscription-prefill",
@@ -1153,14 +1140,11 @@ router.post("/admin/create-setup-intent", async (req, res) => {
   const { stripeCustomerId, restaurantId } = req.body;
 
   try {
-    if (!restaurantId && req.user.role !== "super-admin") {
-      return res.status(400).json({ message: "Sélectionnez un restaurant pour créer le mandat." });
-    }
     let resolvedStripeCustomerId = stripeCustomerId;
 
     if (restaurantId) {
       const { stripeCustomerId: restaurantStripeCustomerId } =
-        await billingContextForAdmin(req, {
+        await ensureRestaurantStripeCustomer({
           restaurantId,
           createIfMissing: true,
         });
@@ -1212,9 +1196,6 @@ router.post("/admin/create-subscription-sepa", async (req, res) => {
     let resolvedSubscriptionOwner = null;
     let existingSubscription = null;
 
-    if (!restaurantId && req.user.role !== "super-admin") {
-      return res.status(400).json({ message: "Sélectionnez un restaurant pour créer l’abonnement." });
-    }
 
     if (restaurantId) {
       const subscriptionLookup = await findRestaurantSubscription({
@@ -1255,7 +1236,7 @@ router.post("/admin/create-subscription-sepa", async (req, res) => {
         stripeCustomerId: restaurantStripeCustomerId,
         restaurant,
         owner,
-      } = await billingContextForAdmin(req, {
+      } = await ensureRestaurantStripeCustomer({
         restaurantId,
         billingAddress,
         phone,
@@ -1558,6 +1539,9 @@ router.get("/admin/all-subscriptions", async (req, res) => {
 router.post("/admin/subscriptions/:subscriptionId/cancel", async (req, res) => {
   const subscriptionId = normalizeString(req.params.subscriptionId);
   const requestedMode = normalizeString(req.body?.mode);
+  if (requestedMode !== "resume" && req.user?.role !== "super-admin") {
+    return res.status(403).json({ message: "Seul le super-admin peut arrêter un abonnement." });
+  }
   const mode =
     requestedMode === "period_end"
       ? "period_end"
@@ -1739,7 +1723,7 @@ router.get(
   },
 );
 
-router.post("/admin/update-subscription-payer-sepa", requireSuperAdmin, async (req, res) => {
+router.post("/admin/update-subscription-payer-sepa", requireAdminRole, async (req, res) => {
   const { restaurantId, paymentMethodId, billingAddress, phone, language } =
     req.body;
 
@@ -2080,8 +2064,7 @@ router.get("/admin/subscription-invoices/:subscriptionId", async (req, res) => {
     const row = await subscriptionRow(subscription, restaurantId, restaurants[0], display);
     row.invoiceAttentionCount = invoices.filter((invoice) => invoice.needsAttention).length;
     if (method) delete method.mandateId;
-    const visibleInvoices = req.user.role === "super-admin" ? invoices : invoices.map(({ hosted_invoice_url, ...invoice }) => invoice);
-    res.status(200).json({ subscription: row, invoices: visibleInvoices, paymentMethod: method });
+    res.status(200).json({ subscription: row, invoices, paymentMethod: method });
   } catch (error) {
     return sendBillingError(res, error);
   }
@@ -2095,7 +2078,7 @@ function sendBillingError(res, error) {
   });
 }
 
-router.get("/admin/subscriptions/:subscriptionId/payment-methods", requireSuperAdmin, async (req, res) => {
+router.get("/admin/subscriptions/:subscriptionId/payment-methods", requireAdminRole, async (req, res) => {
   try {
     res.json(await getSubscriptionPaymentOptions(req.params.subscriptionId));
   } catch (error) {
@@ -2103,7 +2086,7 @@ router.get("/admin/subscriptions/:subscriptionId/payment-methods", requireSuperA
   }
 });
 
-router.put("/admin/subscriptions/:subscriptionId/payment-method", requireSuperAdmin, async (req, res) => {
+router.put("/admin/subscriptions/:subscriptionId/payment-method", requireAdminRole, async (req, res) => {
   try {
     await selectSubscriptionPaymentMethod(req.params.subscriptionId, {
       currentId: req.body?.currentId, paymentMethodId: req.body?.paymentMethodId, actorId: req.user.id,
@@ -2114,7 +2097,7 @@ router.put("/admin/subscriptions/:subscriptionId/payment-method", requireSuperAd
   }
 });
 
-router.post("/admin/subscriptions/:subscriptionId/sepa-setup", requireSuperAdmin, async (req, res) => {
+router.post("/admin/subscriptions/:subscriptionId/sepa-setup", requireAdminRole, async (req, res) => {
   try {
     res.status(201).json(await createInlineSepaSetup(req.params.subscriptionId, req.user.id));
   } catch (error) {
@@ -2122,7 +2105,7 @@ router.post("/admin/subscriptions/:subscriptionId/sepa-setup", requireSuperAdmin
   }
 });
 
-router.post("/admin/subscriptions/:subscriptionId/sepa-setup/confirm", requireSuperAdmin, async (req, res) => {
+router.post("/admin/subscriptions/:subscriptionId/sepa-setup/confirm", requireAdminRole, async (req, res) => {
   try {
     if (!await applySepaUpdate(req.body?.setupIntentId, req.params.subscriptionId)) {
       return res.status(409).json({ message: "Ce mandat SEPA n’est pas actif pour cet abonnement, ou la demande a été remplacée." });
@@ -2133,7 +2116,7 @@ router.post("/admin/subscriptions/:subscriptionId/sepa-setup/confirm", requireSu
   }
 });
 
-router.get("/admin/restaurants/:restaurantId/billing-invoices/:invoiceId/payment-options", requireSuperAdmin, async (req, res) => {
+router.get("/admin/restaurants/:restaurantId/billing-invoices/:invoiceId/payment-options", requireAdminRole, async (req, res) => {
   try {
     res.json(await getInvoicePaymentOptions(req.params.restaurantId, req.params.invoiceId));
   } catch (error) {
@@ -2141,7 +2124,7 @@ router.get("/admin/restaurants/:restaurantId/billing-invoices/:invoiceId/payment
   }
 });
 
-router.post("/admin/restaurants/:restaurantId/billing-invoices/:invoiceId/pay", requireSuperAdmin, async (req, res) => {
+router.post("/admin/restaurants/:restaurantId/billing-invoices/:invoiceId/pay", requireAdminRole, async (req, res) => {
   try {
     res.json(await retryInvoice({
       ...req.params,

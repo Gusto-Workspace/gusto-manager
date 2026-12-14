@@ -320,11 +320,11 @@ export default function ListSubscriptionsAdminComponent(props) {
         cancelConfirmationOpen={Boolean(subscriptionToCancel)}
         onEdit={(id) => router.push(`/dashboard/admin/subscriptions/edit/${id}`)}
         onChangePayer={props.canChangePayer ? (id) => router.push(`/dashboard/admin/subscriptions/change-payer/${id}`) : undefined}
-        onStop={openCancelModal}
+        onStop={props.canStop ? openCancelModal : undefined}
         onResumeScheduledStop={resumeScheduledCancellation}
       />
 
-      {subscriptionToCancel ? (
+      {props.canStop && subscriptionToCancel ? (
         <div role="dialog" aria-modal="true" aria-labelledby="cancel-subscription-title" className="fixed inset-0 z-[170] flex items-end justify-center bg-darkBlue/35 p-4 tablet:items-center">
           <div className="w-full max-w-[560px] rounded-2xl border border-darkBlue/10 bg-lightGrey shadow-[0_25px_80px_rgba(19,30,54,0.25)]">
             <div className="border-b border-darkBlue/10 bg-white px-5 py-4">

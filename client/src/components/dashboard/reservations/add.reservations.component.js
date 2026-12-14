@@ -886,6 +886,7 @@ export default function AddReservationComponent(props) {
 
   const bankHoldFeatureEnabled = previewBankHold(
     props.restaurantData, reservationData.reservationDate, reservationData.reservationTime,
+    reservationData.numberOfGuests,
   );
 
   const shouldRequestBankHold =

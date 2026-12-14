@@ -196,7 +196,7 @@ async function renewReservationDayLock(lock) {
 
 // L'opération en cours exclut le report et l'opération inverse. Une reprise
 // utilise la même clé Stripe si la réponse ou l'écriture Mongo a été perdue.
-async function claimManualBankHold(reservation, operation) {
+async function claimManualBankHold(reservation, operation, captureCents) {
   const guard = {
     _id: reservation._id,
     restaurant_id: reservation.restaurant_id,
@@ -207,23 +207,32 @@ async function claimManualBankHold(reservation, operation) {
     "bankHold.processingLockedAt": null,
     "bankHold.manualOperation": { $in: [null, operation] },
   };
-  const result = await ReservationModel.updateOne(guard, {
-    $set: { "bankHold.manualOperation": operation },
-  });
+  const claim = { "bankHold.manualOperation": operation };
+  if (captureCents != null) {
+    // Une reprise après une réponse perdue doit rejouer exactement le même montant.
+    guard["bankHold.pendingCaptureCents"] = reservation.bankHold.pendingCaptureCents ?? null;
+    claim["bankHold.pendingCaptureCents"] = captureCents;
+  }
+  const result = await ReservationModel.updateOne(guard, { $set: claim });
   if (!result.matchedCount)
     throw conflict(
       "Opération bancaire en cours ou réservation modifiée. Rechargez la réservation.",
     );
   reservation.$where = {
-    "bankHold.manualOperation": operation,
+    restaurant_id: reservation.restaurant_id,
+    ...claim,
     "bankHold.paymentIntentId": reservation.bankHold.paymentIntentId,
   };
   reservation.bankHold.manualOperation = null;
   reservation.markModified("bankHold.manualOperation");
+  if (captureCents != null) {
+    reservation.bankHold.pendingCaptureCents = null;
+    reservation.markModified("bankHold.pendingCaptureCents");
+  }
 }
 
-async function runManualBankHold(reservation, stripe, operation, execute) {
-  await claimManualBankHold(reservation, operation);
+async function runManualBankHold(reservation, stripe, operation, execute, captureCents) {
+  await claimManualBankHold(reservation, operation, captureCents);
   try {
     return await execute();
   } catch (error) {
@@ -250,7 +259,15 @@ async function runManualBankHold(reservation, stripe, operation, execute) {
       await ReservationModel.updateOne(
         { _id: reservation._id, ...reservation.$where },
         {
-          $set: { "bankHold.manualOperation": null, "bankHold.status": status },
+          $set: {
+            "bankHold.manualOperation": null,
+            "bankHold.pendingCaptureCents": null,
+            "bankHold.status": status,
+            ...(status === "captured" && intent.amount_received > 0 && {
+              "bankHold.capturedAmountCents": intent.amount_received,
+              "bankHold.captureMode": intent.amount_received < intent.amount ? "partial" : "full",
+            }),
+          },
         },
       );
     }

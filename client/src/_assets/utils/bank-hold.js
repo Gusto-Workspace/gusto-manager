@@ -10,6 +10,7 @@ export function holdFields(hold) {
   const expired =
     schedule && schedule.end < getReservationServiceClock().dateKey;
   return {
+    minGuests: hold?.min_guests ?? 1,
     mode: !hold?.enabled || expired ? "off" : schedule ? "period" : "always",
     start: schedule?.start || "",
     end: schedule?.end || "",
@@ -17,10 +18,11 @@ export function holdFields(hold) {
   };
 }
 
-export function previewBankHold(restaurant, date, time) {
-  const { mode, start, end, services } = holdFields(
+export function previewBankHold(restaurant, date, time, guests) {
+  const { mode, start, end, services, minGuests } = holdFields(
     restaurant?.reservationsSettings?.bank_hold,
   );
+  if (!(Number(guests) >= minGuests)) return false;
   if (mode !== "period") return mode === "always";
   if (!date || !time) return false;
   const key = format(date, "yyyy-MM-dd");

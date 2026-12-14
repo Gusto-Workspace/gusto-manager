@@ -79,6 +79,7 @@ export default function OwnersPage(props) {
             setOwners={adminContext.setOwnersList}
             loading={adminContext.ownersLoading}
             isAdmin={adminContext.canManageClients}
+            canDelete={adminContext.isSuperAdmin}
           />
         </div>
 

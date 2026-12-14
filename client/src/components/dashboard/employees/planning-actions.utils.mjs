@@ -1,4 +1,4 @@
-import { parisPlanningDateKey } from "./planning-grid.utils.mjs";
+import { getParisPlanningInstant, parisPlanningDateKey, parisPlanningTime } from "./planning-grid.utils.mjs";
 
 export const MAX_PLANNING_ACTION_SHIFTS = 200;
 const DAY = 86_400_000;
@@ -19,12 +19,45 @@ export function shiftSource(event) {
   };
 }
 
-export function visiblePlanningEmployees(employees, hiddenShifts) {
-  if (!hiddenShifts.size) return employees;
-  return employees.map((employee) => ({
-    ...employee,
-    shifts: employee.shifts.filter(({ _id }) => !hiddenShifts.has(String(_id))),
-  }));
+export function previewPlanningAction(employees, { operation, entries, requestId }) {
+  if (operation !== "move" && operation !== "copy") return null;
+  const removed = new Set();
+  const additions = new Map();
+  for (const [index, entry] of entries.entries()) {
+    const source = employees.find(e => String(e._id) === entry.employeeId);
+    const shift = source?.shifts.find(s => String(s._id) === String(entry.shiftId));
+    if (!shift || entry.sourceDate || shift.isLeave) continue;
+    const from = new Date(shift.start);
+    const to = new Date(shift.end);
+    const nights = dayDistance(parisPlanningDateKey(from), parisPlanningDateKey(to));
+    const start = getParisPlanningInstant(entry.date, parisPlanningTime(from), from);
+    const end = getParisPlanningInstant(stepDate(entry.date, nights), parisPlanningTime(to), to);
+    if (!start || !end || end <= start) continue;
+    if (operation === "move") removed.add(String(shift._id));
+    const id = String(entry.targetEmployeeId);
+    if (!additions.has(id)) additions.set(id, []);
+    additions.get(id).push({
+      ...shift, start, end, position: shift.position ?? source.post,
+      _id: operation === "move" ? shift._id : `${requestId}-${index}`,
+      requiresPlanningPublication: true,
+    });
+  }
+  return { removed, additions };
+}
+
+export function visiblePlanningEmployees(employees, hiddenShifts, preview) {
+  if (!hiddenShifts.size && !preview) return employees;
+  return employees.map((employee) => {
+    const shifts = employee.shifts.filter(({ _id }) =>
+      !hiddenShifts.has(String(_id)) && !preview?.removed.has(String(_id)));
+    for (const shift of preview?.additions.get(String(employee._id)) || []) {
+      // Une copie peut déjà être arrivée par SSE avec son identifiant définitif.
+      if (!shifts.some(s => +new Date(s.start) === +shift.start && +new Date(s.end) === +shift.end)) {
+        shifts.push(shift);
+      }
+    }
+    return { ...employee, shifts };
+  });
 }
 
 export async function deletePlanningShift(event, hiddenShifts, { send, onChange, onDeleted, onError }) {

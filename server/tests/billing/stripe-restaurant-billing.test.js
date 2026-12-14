@@ -548,7 +548,7 @@ test("permissions et arrêt programmé conservés", async () => {
     item && /^\/admin\/subscriptions\/:subscriptionId\/(payment-methods?|sepa-setup(?:\/confirm)?)$/.test(item.path));
   assert.equal(paymentRoutes.length, 4);
   for (const route of paymentRoutes) {
-    assert.equal(route.stack[0].handle, adminAuth.requireSuperAdmin, route.path);
+    assert.equal(route.stack[0].handle, adminAuth.requireAdminRole, route.path);
   }
   const token = adminAuth.signAdminToken({ _id: actorId, role: "super-admin", sessionVersion: 0 });
   let allowed = false;

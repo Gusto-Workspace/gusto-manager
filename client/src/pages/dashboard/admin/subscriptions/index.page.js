@@ -50,6 +50,7 @@ export default function SubscriptionsPage(props) {
             loadError={adminContext.ownersSubscriptionsError}
             refreshSubscriptions={adminContext.fetchOwnersSubscriptionsList}
             canChangePayer={adminContext.canManageClients}
+            canStop={adminContext.isSuperAdmin}
           />
         </div>
       </div>

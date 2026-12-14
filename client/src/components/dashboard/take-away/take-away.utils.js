@@ -129,6 +129,33 @@ export function normalizeForMatch(value) {
     .replace(/\s+/g, " ");
 }
 
+export function groupCatalogItems(items, categories = []) {
+  const ranks = new Map();
+  const categoryRanks = new Map();
+  for (const category of categories) {
+    categoryRanks.set(normalizeForMatch(category.name), categoryRanks.size);
+    for (const section of [category, ...(category.subCategories || [])]) {
+      for (const dish of section.dishes || []) {
+        ranks.set(String(dish._id || dish), { index: ranks.size, name: category.name });
+      }
+    }
+  }
+  const source = (item) => item.sourceType === "dish" && ranks.get(String(item.sourceItemId));
+  const groups = new Map();
+  for (const item of items) {
+    const name = source(item)?.name || getCatalogCategoryName(item);
+    const key = normalizeForMatch(name);
+    if (!groups.has(key)) groups.set(key, {
+      name, items: [], rank: name === "Menus" ? -1 : categoryRanks.get(key) ?? Infinity,
+    });
+    groups.get(key).items.push(item);
+  }
+  for (const group of groups.values()) {
+    group.items.sort((a, b) => (source(a)?.index ?? Infinity) - (source(b)?.index ?? Infinity));
+  }
+  return [...groups.values()].sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name, "fr"));
+}
+
 export function getCatalogCategoryName(item) {
   if (item?.sourceType === "menu") return "Menus";
   return String(item?.categoryName || "À emporter").trim() || "À emporter";

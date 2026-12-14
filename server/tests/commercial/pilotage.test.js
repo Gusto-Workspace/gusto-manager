@@ -358,7 +358,7 @@ test("un restaurant déjà client ne génère pas de commission et la fin de cr�
   assert.equal((await request(purge, tokens.superAdmin)).status, 409);
   await Prospect.updateOne({ _id: fresh._id }, { archivePurgeAt: new Date(0) });
   assert.equal((await request(`${review}/access/zenchef/reveal`, tokens.admin, "POST")).status, 404);
-  assert.equal((await request(purge, tokens.admin)).status, 403);
+  assert.equal((await request(purge, tokens.admin)).status, 200);
   const preview = await request(purge, tokens.superAdmin);
   assert.equal(preview.body.files, 2);
   assert.equal(preview.body.migrationAccess, 1);

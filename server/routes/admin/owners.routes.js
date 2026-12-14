@@ -2,7 +2,7 @@ const express = require("express");
 const router = express.Router();
 const stripe = require("stripe")(process.env.STRIPE_API_SECRET_KEY);
 const authenticateAdmin = require("../../middleware/authenticate-admin");
-const { requireSuperAdmin } = require("../../middleware/authenticate-admin");
+const { requireAdminRole, requireSuperAdmin } = require("../../middleware/authenticate-admin");
 
 // MODELS
 const OwnerModel = require("../../models/owner.model");
@@ -39,7 +39,7 @@ router.get("/admin/owners", async (req, res) => {
 });
 
 // UPDATE OWNER
-router.put("/admin/owners/:id", requireSuperAdmin, async (req, res) => {
+router.put("/admin/owners/:id", requireAdminRole, async (req, res) => {
   const { ownerData } = req.body;
 
   try {
@@ -102,7 +102,7 @@ router.put("/admin/owners/:id", requireSuperAdmin, async (req, res) => {
 // REVOKE EVERY ACTIVE OWNER SESSION
 router.post(
   "/admin/owners/:id/revoke-sessions",
-  requireSuperAdmin,
+  requireAdminRole,
   async (req, res) => {
     try {
       const owner = await revokeAllAccountSessions(OwnerModel, req.params.id);
@@ -122,7 +122,7 @@ router.post(
 );
 
 // ADD OWNER
-router.post("/admin/add-owner", requireSuperAdmin, async (req, res) => {
+router.post("/admin/add-owner", requireAdminRole, async (req, res) => {
   const { ownerData } = req.body;
 
   try {

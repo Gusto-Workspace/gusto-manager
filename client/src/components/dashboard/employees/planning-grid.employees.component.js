@@ -300,11 +300,11 @@ function ShiftCard({
       }}
       {...(interactive && {
         onPointerDown: (e) => drag.start(e, cell, "card", [event]),
-        onPointerMove: drag.move, onPointerUp: drag.finish,
-        onPointerCancel: drag.cancel, onLostPointerCapture: drag.cancel,
+        onTouchStart: (e) => drag.start(e, cell, "card", [event]),
         onContextMenu: (e) => {
           e.preventDefault();
-          if (!commands.busy) menuState.open(event, e.currentTarget, cell);
+          if (!commands.busy && !drag.isTouch() && e.nativeEvent.pointerType !== "touch")
+            menuState.open(event, e.currentTarget, cell);
         },
       })}
       title={description}

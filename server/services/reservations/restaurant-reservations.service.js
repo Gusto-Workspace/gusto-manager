@@ -29,6 +29,8 @@ const MANAGER_RESERVATION_LIST_SELECT = [
   "bankHold.expiresAt",
   "bankHold.authorizedAt",
   "bankHold.capturedAt",
+  "bankHold.capturedAmountCents",
+  "bankHold.captureMode",
   "bankHold.releasedAt",
   "bankHold.moveReleaseTarget",
   "bankHold.lastError",

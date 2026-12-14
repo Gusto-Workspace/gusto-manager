@@ -11,9 +11,11 @@ function cellFromNode(node) {
 }
 
 function pointerTarget(event) {
-  const elements = document.elementsFromPoint(event.clientX, event.clientY);
-  const element = elements.map((node) => node.closest("[data-planning-cell]")).find(Boolean);
+  const hit = document.elementFromPoint(event.clientX, event.clientY);
+  const element = hit?.closest("[data-planning-cell]");
   if (!element) return {};
+  const choice = hit.closest("[data-planning-drop-operation]");
+  if (choice) return { cell: cellFromNode(element), operation: choice.dataset.planningDropOperation };
   const rect = element.getBoundingClientRect();
   const move = element.dataset.planningDropAxis === "vertical"
     ? event.clientY < rect.top + rect.height / 2
@@ -32,15 +34,14 @@ export function usePlanningDrag(commands, rows) {
   const [preview, setPreview] = useState(null);
 
   function end(current) {
+    current.listeners.abort();
+    clearTimeout(current.timer);
+    cancelAnimationFrame(current.scrollFrame);
+    delete current.element.dataset.dragSelected;
     gesture.current = null;
     setPreview(null);
-    if (current.moved) {
-      suppressed.current = current.element;
-      setTimeout(() => {
-        if (suppressed.current === current.element) suppressed.current = null;
-      }, 0);
-    }
-    if (current.element.hasPointerCapture(current.pointer)) current.element.releasePointerCapture(current.pointer);
+    if (current.moved) suppressed.current = current.element;
+    if (!current.touch && current.element.hasPointerCapture(current.pointer)) current.element.releasePointerCapture(current.pointer);
   }
 
   useEffect(() => {
@@ -50,24 +51,87 @@ export function usePlanningDrag(commands, rows) {
       end(gesture.current);
     };
     document.addEventListener("keydown", escape);
-    return () => document.removeEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("keydown", escape);
+      if (gesture.current) end(gesture.current);
+    };
   }, []);
 
   function start(event, cell, mode, shifts) {
-    if (!commands?.enabled || commands.busy || event.button !== 0 ||
+    const touch = event.touches?.[0];
+    if (gesture.current || !commands?.enabled || commands.busy ||
+        (!touch && event.button !== 0) || event.touches?.length > 1 ||
         event.shiftKey || event.altKey || event.metaKey || event.ctrlKey ||
         (mode === "card" && event.pointerType === "touch")) return;
     const element = event.currentTarget;
-    element.setPointerCapture(event.pointerId);
-    gesture.current = { element, pointer: event.pointerId, shifts, cell, mode, x: event.clientX, y: event.clientY, moved: false };
+    suppressed.current = null;
+    const point = touch || event;
+    const listeners = new AbortController();
+    const options = { capture: true, signal: listeners.signal };
+    const current = {
+      element, pointer: event.pointerId, shifts, cell, mode, listeners,
+      touch: Boolean(touch), x: point.clientX, y: point.clientY, moved: false,
+    };
+    gesture.current = current;
+    const abort = () => end(current);
+    // Le changement de focus entre deux shifts ne doit pas annuler le geste.
+    window.addEventListener("blur", abort, { signal: listeners.signal });
+    if (touch) {
+      current.timer = setTimeout(() => {
+        current.moved = true;
+        element.dataset.dragSelected = "true";
+      }, 500);
+      window.addEventListener("touchstart", abort, options);
+      window.addEventListener("touchcancel", abort, options);
+      window.addEventListener("touchmove", (e) => {
+        const finger = e.touches[0];
+        if (!current.moved) {
+          if (Math.hypot(finger.clientX - current.x, finger.clientY - current.y) > 10) abort();
+          return;
+        }
+        if (!e.cancelable) return abort();
+        e.preventDefault();
+        move(finger);
+        scrollAtEdge(finger);
+      }, { ...options, passive: false });
+      window.addEventListener("touchend", (e) => {
+        if (current.moved && e.cancelable) e.preventDefault();
+        finish(e.changedTouches[0]);
+      }, { ...options, passive: false });
+    } else {
+      if (mode === "card") element.dataset.dragSelected = "true";
+      if (element.isConnected) element.setPointerCapture(event.pointerId);
+      window.addEventListener("pointermove", move, options);
+      window.addEventListener("pointerup", finish, options);
+      window.addEventListener("pointercancel", cancel, options);
+    }
+
+    function scrollAtEdge(finger) {
+      cancelAnimationFrame(current.scrollFrame);
+      const scroller = element.closest('[role="region"]');
+      if (!scroller) return;
+      const { left, right } = scroller.getBoundingClientRect();
+      const delta = finger.clientX > right - 28 ? 6 : finger.clientX < left + 28 ? -6 : 0;
+      if (!delta) return;
+      function step() {
+        if (gesture.current !== current) return;
+        const before = scroller.scrollLeft;
+        scroller.scrollLeft += delta;
+        if (before === scroller.scrollLeft) return;
+        move(finger);
+        current.scrollFrame = requestAnimationFrame(step);
+      }
+      current.scrollFrame = requestAnimationFrame(step);
+    }
   }
 
   function move(event) {
     const current = gesture.current;
     if (!current || current.pointer !== event.pointerId) return;
+    if (!current.element.isConnected) return end(current);
     if (!current.moved && Math.hypot(event.clientX - current.x, event.clientY - current.y) < 6) return;
     current.moved = true;
-    event.preventDefault();
+    if (!current.touch) event.preventDefault();
     const { cell, operation } = pointerTarget(event);
     const { left, top } = ghostPosition(event.clientX, event.clientY);
     if (ghost.current) {
@@ -94,9 +158,9 @@ export function usePlanningDrag(commands, rows) {
   function finish(event) {
     const current = gesture.current;
     if (!current || current.pointer !== event.pointerId) return;
-    end(current);
-    if (!current.moved) return;
+    if (!current.moved || !current.element.isConnected) return end(current);
     const { cell, operation } = pointerTarget(event);
+    end(current);
     if (!cell) return;
     if (current.mode === "fill") {
       commands.duplicate(current.shifts, current.cell, cellCopyTargets(rows, current.cell, cell));
@@ -119,7 +183,7 @@ export function usePlanningDrag(commands, rows) {
     return false;
   }
 
-  return { preview, ghost, start, move, finish, cancel, wasDrag };
+  return { preview, ghost, start, wasDrag, isTouch: () => gesture.current?.touch };
 }
 
 export function useShiftMenu() {
@@ -194,7 +258,6 @@ function CopyHandle({ cell, interactions }) {
   return <button type="button" className={styles.copyHandle} disabled={commands.busy}
     aria-label={label} title={label} data-planning-selection-control
     onPointerDown={(e) => drag.start(e, cell, "fill", cell.events)}
-    onPointerMove={drag.move} onPointerUp={drag.finish} onPointerCancel={drag.cancel} onLostPointerCapture={drag.cancel}
     onClick={(e) => { if (!drag.wasDrag(e)) commands.open({ type: "duplicate", events: cell.events, origin: cell }); }} />;
 }
 

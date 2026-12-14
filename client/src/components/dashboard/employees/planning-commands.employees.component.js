@@ -5,7 +5,7 @@ import { Trash2, X } from "lucide-react";
 import english from "../../../../public/locales/en/planning.json";
 import french from "../../../../public/locales/fr/planning.json";
 import {
-  cellShiftEntries, copyDestinations, deletePlanningShift, MAX_PLANNING_ACTION_SHIFTS, reconcilePlanningShift, shiftSource, stepDate,
+  cellShiftEntries, copyDestinations, deletePlanningShift, MAX_PLANNING_ACTION_SHIFTS, previewPlanningAction, reconcilePlanningShift, shiftSource, stepDate,
 } from "./planning-actions.utils.mjs";
 import { updatePlanningEmployee } from "./shift-editor.utils.mjs";
 import { parisPlanningDateKey } from "./planning-grid.utils.mjs";
@@ -18,6 +18,7 @@ export function usePlanningCommands({ enabled, restaurantId, employees, setResta
   const [selection, setSelection] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(null);
   const pending = useRef(false);
@@ -70,6 +71,7 @@ export function usePlanningCommands({ enabled, restaurantId, employees, setResta
       setError(employee ? `${employee.name} · ${message}` : message);
       onFailure?.();
     } finally {
+      setPreview(null);
       pending.current = false;
       setBusy(false);
     }
@@ -82,7 +84,10 @@ export function usePlanningCommands({ enabled, restaurantId, employees, setResta
     }
     const body = { ...payload, requestId: payload.requestId || globalThis.crypto.randomUUID() };
     setRetry(null);
-    request(() => axios.post(`${endpoint}/actions`, body), ({ data }) => {
+    request(() => {
+      setPreview({ restaurantId, action: previewPlanningAction(employees, body) });
+      return axios.post(`${endpoint}/actions`, body);
+    }, ({ data }) => {
       const byEmployee = new Map(data.updates.map(({ employeeId, shifts }) => [employeeId, shifts]));
       setRestaurantData((old) => String(old?._id) === String(restaurantId) ? {
         ...old,
@@ -138,6 +143,7 @@ export function usePlanningCommands({ enabled, restaurantId, employees, setResta
   return {
     enabled, label, selection, selectCell, busy, dialog, open, error, retry,
     execute, duplicate, removeShift, hiddenShifts, deleteErrors,
+    preview: preview?.restaurantId === restaurantId ? preview?.action : null,
     dismissDeleteErrors: () => setDeleteErrors([]),
   };
 }

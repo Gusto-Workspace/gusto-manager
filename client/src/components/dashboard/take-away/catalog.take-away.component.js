@@ -8,6 +8,7 @@ import { EmptyState, FormField } from "./form.take-away.component";
 import {
   fieldClass,
   getCatalogCategoryName,
+  groupCatalogItems,
   normalizeForMatch,
   toMoney,
 } from "./take-away.utils";
@@ -67,20 +68,10 @@ export default function TakeAwayCatalogComponent({ webapp = false }) {
     [restaurant?.takeAwayCatalog],
   );
 
-  const catalogGroups = useMemo(() => {
-    const groups = new Map();
-    catalog.forEach((item) => {
-      const name = getCatalogCategoryName(item);
-      const key = normalizeForMatch(name);
-      if (!groups.has(key)) groups.set(key, { name, items: [] });
-      groups.get(key).items.push(item);
-    });
-    return Array.from(groups.values()).sort((a, b) => {
-      if (a.name === "Menus") return -1;
-      if (b.name === "Menus") return 1;
-      return a.name.localeCompare(b.name, "fr");
-    });
-  }, [catalog]);
+  const catalogGroups = useMemo(
+    () => groupCatalogItems(catalog, restaurant?.dish_categories),
+    [catalog, restaurant?.dish_categories],
+  );
 
   const categoryOptions = useMemo(() => {
     const map = new Map();
@@ -105,23 +96,10 @@ export default function TakeAwayCatalogComponent({ webapp = false }) {
     });
   }, [catalog, importableItems]);
 
-  const importableGroups = useMemo(() => {
-    const groups = new Map();
-    importableItems.slice(0, 120).forEach((item) => {
-      const name =
-        item.sourceType === "menu"
-          ? "Menus"
-          : String(item.categoryName || "À emporter").trim();
-      const key = normalizeForMatch(name);
-      if (!groups.has(key)) groups.set(key, { name, items: [] });
-      groups.get(key).items.push(item);
-    });
-    return Array.from(groups.values()).sort((a, b) => {
-      if (a.name === "Menus") return -1;
-      if (b.name === "Menus") return 1;
-      return a.name.localeCompare(b.name, "fr");
-    });
-  }, [importableItems]);
+  const importableGroups = useMemo(
+    () => groupCatalogItems(importableItems, restaurant?.dish_categories),
+    [importableItems, restaurant?.dish_categories],
+  );
 
   async function request(config) {
     return axios({

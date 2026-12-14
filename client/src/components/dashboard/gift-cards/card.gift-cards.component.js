@@ -51,7 +51,7 @@ export default function CardGiftsComponent(props) {
       ref={setNodeRef}
       style={style}
       className="
-        relative flex flex-col gap-2 items-stretch
+        relative isolate flex flex-col gap-2 items-stretch
         rounded-2xl border border-darkBlue/10 bg-white/80
         px-4 pt-11 pb-2
         shadow-[0_18px_45px_rgba(19,30,54,0.06)]

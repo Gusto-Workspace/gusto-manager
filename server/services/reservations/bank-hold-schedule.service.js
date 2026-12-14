@@ -33,8 +33,8 @@ function validSchedule(schedule, days) {
   return services.every((service) => options.has(service));
 }
 
-function holdApplies(config, date, time, dayHours, now = new Date()) {
-  if (!config?.enabled) return false;
+function holdApplies(config, date, time, dayHours, now = new Date(), guests = 1) {
+  if (!config?.enabled || guests < (config.min_guests ?? 1)) return false;
   if (!config.schedule) return true;
   const { start, end, services } = config.schedule;
   // La date de réservation représente le jour de début du service à minuit UTC.
