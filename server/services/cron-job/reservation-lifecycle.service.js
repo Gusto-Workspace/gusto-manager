@@ -138,6 +138,9 @@ async function transitionReservationStatus({ reservation, nextStatus }) {
     {
       _id: reservation._id,
       status: prevStatus,
+      "bankHold.processingLockedAt": null,
+      "bankHold.moveReleaseTarget": null,
+      "bankHold.manualOperation": null,
       reservationDate: reservation.reservationDate,
       reservationTime: reservation.reservationTime,
     },
@@ -163,7 +166,16 @@ async function transitionReservationStatus({ reservation, nextStatus }) {
 async function expirePendingReservation(reservation) {
   const expiredAt = new Date();
   const updatedReservation = await ReservationModel.findOneAndUpdate(
-    { _id: reservation?._id, status: "Pending" },
+    {
+      _id: reservation._id,
+      status: "Pending",
+      reservationDate: reservation.reservationDate,
+      reservationTime: reservation.reservationTime,
+      pendingExpiresAt: reservation.pendingExpiresAt ?? null,
+      "bankHold.processingLockedAt": null,
+      "bankHold.moveReleaseTarget": null,
+      "bankHold.manualOperation": null,
+    },
     {
       $set: {
         status: "Expired",
@@ -229,25 +241,16 @@ async function persistCapturedBankHoldSnapshot({ reservation, restaurant }) {
       type: "reservation_bank_hold_payment",
     });
 
-    let paymentIntent;
-    try {
-      paymentIntent = await stripe.paymentIntents.update(
-        String(reservation.bankHold.paymentIntentId).trim(),
-        {
-          metadata: bankHoldMetadata,
-        },
-      );
-    } finally {
-    }
+    const paymentIntent = await stripe.paymentIntents.update(
+      String(reservation.bankHold.paymentIntentId).trim(),
+      { metadata: bankHoldMetadata },
+    );
 
     const latestChargeId = String(paymentIntent?.latest_charge || "").trim();
     if (latestChargeId) {
-      try {
-        await stripe.charges.update(latestChargeId, {
-          metadata: bankHoldMetadata,
-        });
-      } finally {
-      }
+      await stripe.charges.update(latestChargeId, {
+        metadata: bankHoldMetadata,
+      });
     }
   } catch (error) {
     console.error(
@@ -466,8 +469,6 @@ async function runReservationLifecycleCron() {
 
     await runWaitlistMaintenance();
     await sendQueuedExpirationEmails();
-  } catch (error) {
-    throw error;
   } finally {
     lifecycleRunInProgress = false;
   }

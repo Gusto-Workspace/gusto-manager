@@ -26,6 +26,7 @@ const customerSchema = new mongoose.Schema(
 
     firstName: { type: String, default: "", trim: true },
     lastName: { type: String, default: "", trim: true },
+    companyName: { type: String, trim: true, maxlength: 160 },
 
     email: { type: String, default: "", trim: true },
     emailNorm: { type: String, default: null, index: true },

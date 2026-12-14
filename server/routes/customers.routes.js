@@ -2,6 +2,8 @@
 const express = require("express");
 const router = express.Router();
 const mongoose = require("mongoose");
+const {normalizeCompany} = require("../services/customers/company.service");
+const customerExport = require("../services/customers/customer-export.service");
 
 // MIDDLEWARE
 const authenticateToken = require("../middleware/authentificate-token");
@@ -102,7 +104,7 @@ async function getCustomerAccessSource(req) {
   const restaurant = req.authorizedRestaurant;
   if (
     restaurant?.options?.customers === true &&
-    (await userCanAccessRestaurant(req.user, restaurant, {
+    (await userCanAccessRestaurant({...req.user, options: undefined}, restaurant, {
       requiredOption: "customers",
     }))
   ) {
@@ -127,6 +129,47 @@ router.use("/restaurants/:id/customers", async (req, res, next) => {
     return next();
   } catch (error) {
     return res.status(500).json({ message: "Internal server error" });
+  }
+});
+
+router.post("/restaurants/:id/customers/export", async (req, res, next) => {
+  if (req.customerAccessSource !== "all") return res.sendStatus(403);
+  res.set("Cache-Control", "private, no-store");
+  const { format, filters, columns } = req.body || {};
+  try {
+    const { filter, criteria } = customerExport.selection(
+      req.params.id,
+      filters,
+    );
+    if (format === "preview") {
+      return res.json({
+        count: await CustomerModel.countDocuments(filter),
+        columns: customerExport.columns,
+        tags: customerExport.tags,
+        sources: customerExport.sources,
+      });
+    }
+    if (!["xlsx", "pdf"].includes(format)) return res.sendStatus(400);
+    customerExport.rowsFor([], columns);
+    const customers = await CustomerModel.find(filter)
+      .select(
+        "lastName firstName companyName email phone tags stats.reservationsTotal stats.reservationsCanceled lastReservationAt createdAt",
+      )
+      .sort({ lastName: 1, firstName: 1, _id: 1 })
+      .lean();
+    if (!customers.length)
+      return res.status(422).json({ message: "Aucun client sélectionné." });
+    const rows = customerExport.rowsFor(customers, columns);
+    res.attachment("clients." + format);
+    if (format === "xlsx") return res.send(customerExport.workbook(rows));
+    const restaurant = await RestaurantModel.findById(req.params.id)
+      .select("name")
+      .lean();
+    return customerExport.pdf(rows, restaurant.name, criteria, res);
+  } catch (error) {
+    if (error instanceof RangeError && !res.headersSent)
+      return res.status(400).json({ message: "Sélection invalide." });
+    return next(error);
   }
 });
 
@@ -424,7 +467,8 @@ router.get(
         .skip(skip)
         .limit(limit)
         .select(
-          "firstName lastName email phone tags notes stats lastReservationAt lastGiftCardAt lastTakeAwayOrderAt lastActivityAt createdAt updatedAt",
+          "firstName lastName email phone tags notes stats lastReservationAt lastGiftCardAt lastTakeAwayOrderAt lastActivityAt createdAt updatedAt" +
+          (accessSource === "all" ? " companyName" : ""),
         )
         .lean();
 
@@ -613,6 +657,14 @@ router.put(
       // update champs (sans forcer)
       if (typeof firstName === "string") customer.firstName = firstName;
       if (typeof lastName === "string") customer.lastName = lastName;
+      if (Object.hasOwn(req.body, "companyName")) {
+        if (req.customerAccessSource !== "all") return res.sendStatus(403);
+        try {
+          customer.companyName = normalizeCompany(req.body.companyName);
+        } catch (error) {
+          return res.status(400).json({message:error.message});
+        }
+      }
       if (typeof email === "string") customer.email = email;
       if (typeof phone === "string") customer.phone = phone;
 
@@ -629,7 +681,9 @@ router.put(
       await customer.save();
       require("../services/shared/sse-bus.service").broadcastToRestaurant(String(restaurantId), { type: "callsense_customer_changed", restaurantId: String(restaurantId), phones: [...new Set([previousPhone, require("../services/callsense/callsense-core.service").normalizePhone(customer.phone)].filter(Boolean))] });
 
-      return res.status(200).json({ customer: customer.toObject() });
+      const updatedCustomer = customer.toObject();
+      if (req.customerAccessSource !== "all") delete updatedCustomer.companyName;
+      return res.status(200).json({ customer: updatedCustomer });
     } catch (error) {
       // cas typique: unique index conflict (emailNorm/phoneNorm déjà utilisé)
       if (String(error?.code) === "11000") {

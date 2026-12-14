@@ -75,6 +75,7 @@ function setup(t, get) {
   const h = hooks();
   const events = { close() {} };
   const Context = load("contexts/restaurant.context.js", {
+    "./use-account-profile": () => ({ accountProfile: null, accountProfileError: false }),
     react: h.react,
     "next/router": { useRouter: () => ({ pathname: "/dashboard/take-away", query: {} }) },
     "jwt-decode": { jwtDecode: () => ({ role: "owner", id: "owner" }) },

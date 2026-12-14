@@ -247,6 +247,7 @@ async function recomputeCustomerTags(filter = {}, options = {}) {
 }
 
 module.exports = {
+  getReservationsTotal,
   LIFECYCLE_TAG_KEYS,
   buildCustomerTags,
   deriveCustomerLifecycleTag,

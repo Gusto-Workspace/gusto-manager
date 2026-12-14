@@ -1,3 +1,5 @@
+const { orderedNews } = require("./news-publication.service");
+
 const PUBLIC_RESTAURANT_FIELDS = [
   "_id", "name", "address", "phone", "email", "website", "social_media",
   "opening_hours", "exceptional_closures", "dish_categories",
@@ -20,6 +22,9 @@ function pick(record, fields) {
 
 function sanitizePublicRestaurantData(input = {}) {
   const data = pick(input, PUBLIC_RESTAURANT_FIELDS);
+  if (Array.isArray(data.news)) {
+    data.news = orderedNews(input);
+  }
   if (input.options) {
     data.options = pick(input.options, ["reservations", "gift_card", "take_away"]);
   }

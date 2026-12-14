@@ -57,6 +57,12 @@ const BankHoldSchema = new mongoose.Schema(
     capturedAt: { type: Date, default: null },
     releasedAt: { type: Date, default: null },
     processingLockedAt: { type: Date, default: null },
+    authorizationAttemptedAt: Date,
+    moveReleaseTarget: String,
+    manualOperation: {type:String,enum:["capture","release"]},
+    waived: Boolean,
+    previousPaymentIntentId: String,
+    resumeStatus: { type: String, enum: ["Pending", "Confirmed"] },
 
     lastError: { type: String, default: "" },
   },
@@ -97,6 +103,7 @@ const ReservationSchema = new mongoose.Schema(
     customerLastName: { type: String, default: "", trim: true },
 
     customerEmail: { type: String, default: "", trim: true },
+    customerCompanyName: { type: String, trim: true, maxlength: 160 },
     customerPhone: { type: String, default: "", trim: true },
 
     // lien fiche client

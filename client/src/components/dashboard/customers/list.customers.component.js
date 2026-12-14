@@ -1,3 +1,4 @@
+import CustomerExport from "./export.customers.component";
 import { useMemo, useState, useEffect, useContext, useRef } from "react";
 import { useRouter } from "next/router";
 
@@ -486,7 +487,7 @@ export default function ListCustomersComponent() {
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2 w-full tablet:w-auto">
+        <div className="ml-auto flex flex-wrap gap-2 w-full tablet:w-auto">
           {/* Search */}
           <div className="relative flex items-center gap-2 bg-white border border-darkBlue/10 rounded-2xl px-3 py-2 w-full tablet:w-[340px] shadow-sm">
             <Search className="size-4 text-darkBlue/40" />
@@ -549,6 +550,15 @@ export default function ListCustomersComponent() {
               <option value="lost">Perdu</option>
             </select>
           </div>
+
+          <div className="ml-auto flex">
+            <CustomerExport
+              key={restaurantId}
+              restaurantId={restaurantId}
+              source={sourceFilter}
+              tag={tagFilter}
+            />
+          </div>
         </div>
       </div>
 
@@ -561,10 +571,11 @@ export default function ListCustomersComponent() {
 
       {/* Table */}
       <div className="rounded-3xl border border-darkBlue/10 bg-white/50 shadow-sm overflow-hidden">
-        <div className="hidden tablet:grid grid-cols-[56px_1.1fr_1.1fr_1fr_1.6fr_1fr_48px] gap-3 px-4 py-3 border-b border-darkBlue/10 bg-white/50">
+        <div className="hidden tablet:grid grid-cols-[48px_1fr_1fr_1.2fr_1fr_1.5fr_1fr_40px] gap-3 px-4 py-3 border-b border-darkBlue/10 bg-white/50">
           <p className="text-xs font-semibold text-darkBlue/60"></p>
           <p className="text-xs font-semibold text-darkBlue/60">Prénom</p>
           <p className="text-xs font-semibold text-darkBlue/60">Nom</p>
+          <p className="text-xs font-semibold text-darkBlue/60">Raison sociale</p>
           <p className="text-xs font-semibold text-darkBlue/60">Téléphone</p>
           <p className="text-xs font-semibold text-darkBlue/60">Email</p>
           <p className="text-xs font-semibold text-darkBlue/60">Tags</p>
@@ -589,7 +600,7 @@ export default function ListCustomersComponent() {
               <div
                 key={c._id}
                 className="
-                  grid grid-cols-1 tablet:grid-cols-[56px_1.1fr_1.1fr_1fr_1.6fr_1fr_48px]
+                  grid grid-cols-1 tablet:grid-cols-[48px_1fr_1fr_1.2fr_1fr_1.5fr_1fr_40px]
                   gap-3 px-4 py-4 tablet:py-3
                   desktop:hover:bg-darkBlue/5 transition
                 "
@@ -605,6 +616,7 @@ export default function ListCustomersComponent() {
                       <p className="text-sm font-semibold text-darkBlue truncate">
                         {c.firstName} {c.lastName}
                       </p>
+                      {c.companyName && <p className="text-xs text-darkBlue/70 truncate">{c.companyName}</p>}
                     </div>
                   </div>
 
@@ -672,6 +684,10 @@ export default function ListCustomersComponent() {
 
                 <div className="hidden tablet:flex items-center text-sm font-semibold text-darkBlue truncate">
                   {c.lastName || "-"}
+                </div>
+
+                <div className="hidden tablet:block self-center text-sm text-darkBlue truncate" title={c.companyName}>
+                  {c.companyName}
                 </div>
 
                 {/* Tel clickable */}
@@ -837,7 +853,7 @@ export default function ListCustomersComponent() {
       </div>
 
       {/* Drawer */}
-      <DetailsDrawerCustomersComponent
+      <DetailsDrawerCustomersComponent showCompany
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         customer={selectedCustomer}

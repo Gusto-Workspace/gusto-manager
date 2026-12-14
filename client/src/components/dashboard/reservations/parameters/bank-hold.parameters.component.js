@@ -1,7 +1,12 @@
+import { useEffect, useState } from "react";
+import { getReservationServiceClock } from "@/_assets/utils/reservation-service-time";
 import { CreditCard, Save, Check, Loader2, Info } from "lucide-react";
 
 export default function BankHoldParametersComponent({
   register,
+  setValue,
+  restaurant,
+  error,
   watch,
   errors,
   saveUI,
@@ -9,8 +14,49 @@ export default function BankHoldParametersComponent({
   stripeReady = false,
   savePresentation = "full",
 }) {
-  const enabled = Boolean(watch("bank_hold_enabled"));
-  const canToggle = stripeReady || enabled;
+  const hold = watch("hold");
+  const [today, setToday] = useState(
+    () => getReservationServiceClock().dateKey,
+  );
+  useEffect(() => {
+    const interval = setInterval(
+      () => setToday(getReservationServiceClock().dateKey),
+      60000,
+    );
+    return () => clearInterval(interval);
+  }, []);
+  const expired =
+    hold.end && hold.end < today && !saveUI?.dirty && hold.mode !== "always";
+  const mode = expired ? "off" : hold.mode;
+  const enabled = mode !== "off";
+  const settings = restaurant?.reservationsSettings || {};
+  const days = settings.same_hours_as_restaurant
+    ? restaurant?.opening_hours
+    : settings.reservation_hours;
+  const ranges = new Set(
+    [...(days || []), ...(settings.exceptional_openings || [])]
+      .filter((day) => !day.isClosed)
+      .flatMap((day) => day.hours || [])
+      .map(({ open, close }) => open + "-" + close),
+  );
+  const options = [
+    ["all", "Tous les services"],
+    ["lunch", "Midi (6 h à 17 h)"],
+    ["dinner", "Soir (17 h à 6 h)"],
+    ...[...ranges].sort().map((key) => [key, key.replace("-", " – ")]),
+  ];
+  for (const service of hold.services) {
+    if (!options.some(([key]) => key === service)) {
+      options.push([service, service + " (horaire supprimé, à décocher)"]);
+    }
+  }
+  function toggleService(key, checked) {
+    const other = hold.services.filter((v) => v !== "all" && v !== key);
+    setValue(
+      "hold.services",
+      key === "all" ? ["all"] : checked ? [...other, key] : other,
+    );
+  }
 
   const card = "rounded-3xl border border-darkBlue/10 bg-white/70 shadow-sm";
   const cardInner = "px-2 py-4 mobile:p-4 midTablet:p-6";
@@ -18,17 +64,6 @@ export default function BankHoldParametersComponent({
     "text-base font-semibold text-darkBlue flex items-center gap-2";
   const hint = "text-sm text-darkBlue/60";
   const divider = "h-px bg-darkBlue/10 my-4";
-
-  const toggleWrap = "inline-flex items-center gap-2 select-none";
-  const toggleBase =
-    "relative inline-flex h-8 w-14 items-center rounded-full border transition";
-  const toggleOn = "bg-blue border-blue/40";
-  const toggleOff = "bg-darkBlue/10 border-darkBlue/10";
-  const toggleDisabled = "opacity-50 cursor-not-allowed";
-  const toggleDot =
-    "absolute top-1/2 -translate-y-1/2 h-6 w-6 rounded-full bg-white shadow-sm transition";
-  const toggleDotOn = "translate-x-7";
-  const toggleDotOff = "translate-x-1";
 
   const inputBase =
     "h-11 w-full rounded-2xl border border-darkBlue/10 bg-white/80 px-4 text-base outline-none transition placeholder:text-darkBlue/35 focus:border-blue/60 focus:ring-2 focus:ring-blue/20 disabled:opacity-50";
@@ -102,36 +137,76 @@ export default function BankHoldParametersComponent({
 
         <div className="grid grid-cols-1 midTablet:grid-cols-2 gap-3">
           <div className="rounded-2xl border border-darkBlue/10 bg-white/60 p-3 h-fit">
-            <div className="flex items-center justify-between gap-3">
-              <p className="font-semibold text-darkBlue">
-                Activer l’empreinte bancaire
+            <label className="block font-semibold text-darkBlue">
+              Activation
+              <select
+                className={inputBase + " mt-2 font-normal"}
+                value={mode}
+                onChange={(e) => setValue("hold.mode", e.target.value)}
+              >
+                <option value="off">Désactivées</option>
+                <option value="always" disabled={!stripeReady}>
+                  Activées en permanence
+                </option>
+                <option value="period" disabled={!stripeReady}>
+                  Activées sur une période
+                </option>
+              </select>
+            </label>
+            {expired && (
+              <p className={hint}>
+                Programmation terminée le{" "}
+                {hold.end.split("-").reverse().join("/")}.
               </p>
-
-              <label className={toggleWrap}>
-                <span
-                  className={[
-                    toggleBase,
-                    enabled ? toggleOn : toggleOff,
-                    !canToggle ? toggleDisabled : "",
-                  ].join(" ")}
-                >
+            )}
+            {mode === "period" && (
+              <div className="mt-3 flex flex-col gap-3 text-sm">
+                <label>
+                  Début inclus (Paris)
                   <input
-                    type="checkbox"
-                    className="sr-only"
-                    id="bank_hold_enabled"
-                    disabled={!canToggle}
-                    {...register("bank_hold_enabled")}
+                    type="date"
+                    min={today}
+                    className={inputBase}
+                    {...register("hold.start")}
                   />
-                  <span
-                    className={[
-                      toggleDot,
-                      enabled ? toggleDotOn : toggleDotOff,
-                    ].join(" ")}
+                </label>
+                <label>
+                  Fin incluse (Paris)
+                  <input
+                    type="date"
+                    min={hold.start || today}
+                    className={inputBase}
+                    {...register("hold.end")}
                   />
-                </span>
-              </label>
-            </div>
-
+                </label>
+                <fieldset className="grid gap-2">
+                  <legend className="font-semibold mb-2">
+                    Services concernés
+                  </legend>
+                  {options.map(([key, label]) => (
+                    <label key={key} className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={hold.services.includes(key)}
+                        onChange={(event) =>
+                          toggleService(key, event.target.checked)
+                        }
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </fieldset>
+                <p className={hint}>
+                  Les heures après minuit restent rattachées au service de la
+                  veille. Les plages précises suivent les horaires configurés.
+                </p>
+              </div>
+            )}
+            {error && (
+              <p role="alert" className="mt-2 text-sm text-red">
+                {error}
+              </p>
+            )}
             {!stripeReady ? (
               <div className="mt-3 rounded-2xl border border-blue/15 bg-blue/5 px-3 py-3 text-sm text-darkBlue/70">
                 <div className="flex items-start gap-2">

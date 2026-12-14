@@ -30,6 +30,7 @@ const MANAGER_RESERVATION_LIST_SELECT = [
   "bankHold.authorizedAt",
   "bankHold.capturedAt",
   "bankHold.releasedAt",
+  "bankHold.moveReleaseTarget",
   "bankHold.lastError",
   "waitlistOffer.state",
   "waitlistOffer.offerExpiresAt",

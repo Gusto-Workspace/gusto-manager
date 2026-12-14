@@ -144,6 +144,8 @@ function sanitizeEmployeeForRestaurants(employee, restaurantIds = []) {
   };
 }
 
+const { orderedNews } = require("../shared/news-publication.service");
+
 function decorateRestaurantEmployees(
   restaurant,
   restaurantId,
@@ -152,6 +154,9 @@ function decorateRestaurantEmployees(
 ) {
   const plainRestaurant = toPlainObject(restaurant);
   if (!plainRestaurant) return null;
+  if (Array.isArray(plainRestaurant.news)) {
+    plainRestaurant.news = orderedNews(plainRestaurant, {includePrivate:true});
+  }
 
   const decoratedAccounts = (employees || [])
     .map((employee) =>

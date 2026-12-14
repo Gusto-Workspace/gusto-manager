@@ -34,11 +34,14 @@ function serializeReservationArrival(reservation) {
 }
 
 function omitReservationArrival(reservation) {
-  const {
-    arrivedAt: _arrivedAt,
-    arrivalRevision: _arrivalRevision,
-    ...publicReservation
-  } = reservation?.toJSON ? reservation.toJSON() : reservation || {};
+  const publicReservation = { ...(reservation?.toJSON?.() ?? reservation) };
+  delete publicReservation.arrivedAt;
+  delete publicReservation.arrivalRevision;
+  delete publicReservation.customerCompanyName;
+  if (publicReservation.bankHold) {
+    const { enabled, expiresAt, status, flow, amountTotal, currency } = publicReservation.bankHold;
+    publicReservation.bankHold = { enabled, expiresAt, status, flow, amountTotal, currency };
+  }
   return publicReservation;
 }
 

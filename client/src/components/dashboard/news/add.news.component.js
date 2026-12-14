@@ -25,6 +25,16 @@ export default function AddNewsComponent(props) {
   const { t } = useTranslation("news");
   const { restaurantContext } = useContext(GlobalContext);
   const router = useRouter();
+  const scheduled = new Date(props.news?.scheduledAt).getTime() > Date.now();
+  const [publication, setPublication] = useState(
+    scheduled ? "scheduled" : props.news?.visible === false ? "offline" : "online",
+  );
+  const [scheduledAt, setScheduledAt] = useState(() => scheduled
+    ? new Date(props.news.scheduledAt).toLocaleString("sv-SE", {
+        timeZone: "Europe/Paris", dateStyle: "short", timeStyle: "short",
+      }).replace(" ", "T")
+    : "");
+  const [saveError, setSaveError] = useState("");
   const [imagePreview, setImagePreview] = useState(null);
   const [selectedFile, setSelectedFile] = useState(null);
   const [fileError, setFileError] = useState(null);
@@ -97,6 +107,9 @@ export default function AddNewsComponent(props) {
   async function onSubmit(data) {
     setIsLoading(true);
     const formData = new FormData();
+    setSaveError("");
+    formData.append("publication", publication);
+    if (publication === "scheduled") formData.append("scheduledAt", scheduledAt);
     formData.append("title", data.title);
     formData.append("description", data.description || "");
     if (selectedFile) {
@@ -126,7 +139,7 @@ export default function AddNewsComponent(props) {
 
       router.push("/dashboard/news");
     } catch (error) {
-      console.error("Error adding or editing news:", error);
+      setSaveError(error.response?.data?.message || "Enregistrement impossible.");
       setIsLoading(false);
     }
   }
@@ -200,6 +213,24 @@ export default function AddNewsComponent(props) {
               </div>
             </div>
           </div>
+        </div>
+
+        <div className={cardCls}>
+          <label className={fieldWrap}>
+            <span className={labelCls}>Publication</span>
+            <select className={inputCls} value={publication} onChange={(e) => setPublication(e.target.value)}>
+              <option value="online">En ligne immédiatement</option>
+              <option value="scheduled">Programmer</option>
+              <option value="offline">Hors ligne</option>
+            </select>
+          </label>
+          {publication === "scheduled" && (
+            <label className={fieldWrap}>
+              <span className={labelCls}>Date et heure de Paris</span>
+              <input type="datetime-local" required className={inputCls} value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} />
+            </label>
+          )}
+          {saveError && <p role="alert" className="text-sm text-red">{saveError}</p>}
         </div>
 
         {/* Carte image */}

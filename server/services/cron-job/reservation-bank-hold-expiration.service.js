@@ -13,6 +13,26 @@ const {
 
 const BANK_HOLD_STRIPE_CHECK_AFTER_HOURS = 144; // 6 jours
 
+async function expireAuthorization(reservation, message) {
+  const updated = await ReservationModel.findOneAndUpdate(
+    {
+      _id: reservation._id,
+      "bankHold.paymentIntentId": reservation.bankHold.paymentIntentId,
+      "bankHold.status": "authorized",
+      "bankHold.moveReleaseTarget": null,
+      "bankHold.manualOperation": null,
+    },
+    { $set: { "bankHold.status": "expired", "bankHold.lastError": message } },
+    { new: true },
+  );
+  if (!updated) return;
+  broadcastToRestaurant(String(updated.restaurant_id), {
+    type: "reservation_updated",
+    restaurantId: String(updated.restaurant_id),
+    reservation: updated.toObject(),
+  });
+}
+
 // toutes les 5 minutes
 cron.schedule("*/5 * * * *", async () => {
   try {
@@ -115,35 +135,11 @@ cron.schedule("*/5 * * * *", async () => {
         );
 
         if (paymentIntent.status === "canceled") {
-          reservation.bankHold.status = "expired";
-          reservation.bankHold.lastError =
-            "L’autorisation bancaire a expiré automatiquement.";
-
-          await reservation.save();
-
-          broadcastToRestaurant(String(reservation.restaurant_id), {
-            type: "reservation_updated",
-            restaurantId: String(reservation.restaurant_id),
-            reservation: reservation.toObject
-              ? reservation.toObject()
-              : reservation,
-          });
+          await expireAuthorization(reservation,"L’autorisation bancaire a expiré automatiquement.");
         }
       } catch (err) {
         if (err?.code === "resource_missing") {
-          reservation.bankHold.status = "expired";
-          reservation.bankHold.lastError =
-            "Autorisation introuvable (probablement expirée).";
-
-          await reservation.save();
-
-          broadcastToRestaurant(String(reservation.restaurant_id), {
-            type: "reservation_updated",
-            restaurantId: String(reservation.restaurant_id),
-            reservation: reservation.toObject
-              ? reservation.toObject()
-              : reservation,
-          });
+          await expireAuthorization(reservation,"Autorisation introuvable (probablement expirée).");
 
           continue;
         }

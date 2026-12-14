@@ -163,7 +163,7 @@ router.get("/owner/restaurants/:id", authenticateToken, async (req, res) => {
     let restaurantQuery = RestaurantModel.findOne({ _id: id, owner_id: req.user.id });
     if (reservationsScope) {
       restaurantQuery = restaurantQuery.select(
-        "_id name website opening_hours exceptional_closures options reservationsSettings owner_id employees",
+        "_id name website opening_hours exceptional_closures options reservationsSettings owner_id employees stripeSecretKey",
       );
     }
     restaurantQuery = restaurantQuery.populate("owner_id", "firstname");
@@ -188,6 +188,10 @@ router.get("/owner/restaurants/:id", authenticateToken, async (req, res) => {
       { includeLoginStatus: !reservationsScope },
     );
 
+    if (reservationsScope) {
+      decoratedRestaurant.stripeReady = Boolean(restaurant.stripeSecretKey?.trim());
+      delete decoratedRestaurant.stripeSecretKey;
+    }
     res.status(200).json({ restaurant: decoratedRestaurant });
   } catch (error) {
     console.error("Erreur lors de la récupération du restaurant:", error);
@@ -288,6 +292,7 @@ router.get("/restaurants/:id", async (req, res) => {
     // Les contenus vitrine restent inchangés ; seuls les champs d'exploitation
     // dont aucun site client n'a besoin sont retirés du contrat public.
     restaurantData = sanitizePublicRestaurantData(restaurantData);
+    res.set("Cache-Control", "no-store");
 
     res.status(200).json({ restaurant: restaurantData });
   } catch (error) {

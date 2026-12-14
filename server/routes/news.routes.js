@@ -5,6 +5,21 @@ const { authorizeRestaurantAccess } = require("../middleware/authorize-restauran
 
 const contentAccess = authorizeRestaurantAccess({ requiredOption: "news", paramName: "id" });
 router.use("/restaurants/:id/news", authenticateToken, contentAccess);
+const { isPublicNews, publicationPatch, validNewsOrder, orderedNews } = require("../services/shared/news-publication.service");
+
+function managerResponse(restaurant) {
+  return { _id:restaurant._id, news: orderedNews(restaurant, {includePrivate:true}) };
+}
+
+function validatePublication(req, res, next) {
+  try {
+    req.publication = publicationPatch(req.body);
+  } catch (error) {
+    return res.status(400).json({ message: error.message });
+  }
+  next();
+}
+
 const cloudinary = require("cloudinary").v2;
 const multer = require("multer");
 const streamifier = require("streamifier");
@@ -43,6 +58,7 @@ const uploadFromBuffer = (buffer, folder) => {
 router.post(
   "/restaurants/:id/news",
   upload.single("image"),
+  validatePublication,
   async (req, res) => {
     const restaurantId = req.params.id;
     const { title, description } = req.body;
@@ -68,7 +84,8 @@ router.post(
         description,
         image: imageUrl,
         imagePublicId: imagePublicId,
-        published_at: new Date(),
+        ...req.publication,
+        published_at: req.publication.scheduledAt || new Date(),
       };
 
       // Ajouter l'actualité au restaurant
@@ -76,10 +93,7 @@ router.post(
         restaurantId,
         { $push: { news: newNews } },
         { new: true }
-      )
-        .populate("owner_id", "firstname")
-        .populate("employees")
-        .populate("menus");
+      ).select("news newsManualOrder");
 
       // Vérifier si le restaurant existe
       if (!restaurant) {
@@ -88,7 +102,7 @@ router.post(
 
       res.status(200).json({
         message: "News added successfully",
-        restaurant,
+        restaurant: managerResponse(restaurant),
       });
     } catch (error) {
       console.error("Error adding news:", error);
@@ -105,10 +119,7 @@ router.get("/news/:newsId", async (req, res) => {
     // Rechercher le restaurant contenant la news avec cet ID
     const restaurant = await RestaurantModel.findOne({
       "news._id": newsId,
-    })
-      .populate("owner_id", "firstname")
-      .populate("employees")
-      .populate("menus");
+    }).select("news newsManualOrder");
 
     // Vérifier si le restaurant existe
     if (!restaurant) {
@@ -118,7 +129,8 @@ router.get("/news/:newsId", async (req, res) => {
     // Trouver la *news* spécifique dans le tableau *news* du restaurant
     const news = restaurant.news.find((n) => n._id.toString() === newsId);
 
-    if (!news) {
+    res.set("Cache-Control", "no-store");
+    if (!news || !isPublicNews(news)) {
       return res.status(404).json({ message: "News not found." });
     }
 
@@ -130,21 +142,43 @@ router.get("/news/:newsId", async (req, res) => {
   }
 });
 
+router.put("/restaurants/:id/news/order", async (req, res, next) => {
+  try {
+    const { ids } = req.body;
+    const current = await RestaurantModel.findById(req.params.id).select("news._id").lean();
+    if (!current || !validNewsOrder(current.news, ids)) {
+      return res.status(400).json({ message: "Classement incomplet ou invalide." });
+    }
+    // Réordonner la version courante sans écraser une édition concurrente.
+    const positions = new Map(current.news.map((item, index) => [String(item._id), index]));
+    const expected = { _id: current._id, news: { $size: ids.length } };
+    current.news.forEach((item, i) => { expected[`news.${i}._id`] = item._id; });
+    const ordered = ids.map((id) => ({ $arrayElemAt: ["$news", positions.get(id)] }));
+    const restaurant = await RestaurantModel.findOneAndUpdate(
+      expected,
+      [{ $set: { news: ordered, newsManualOrder: true, __v: { $add: [{ $ifNull: ["$__v", 0] }, 1] } } }],
+      { new: true },
+    ).select("news");
+    if (!restaurant) return res.status(409).json({message:"Liste modifiée, rechargez la page."});
+    return res.json({news: restaurant.news});
+  } catch (error) {
+    next(error);
+  }
+});
+
 // UPDATE NEWS
 router.put(
   "/restaurants/:id/news/:newsId",
   upload.single("image"),
+  validatePublication,
   async (req, res) => {
     const restaurantId = req.params.id;
     const newsId = req.params.newsId;
-    const { title, description, visible, removeImage } = req.body;
+    const { title, description, removeImage } = req.body;
     const imageFile = req.file;
 
     try {
-      const restaurant = await RestaurantModel.findById(restaurantId)
-        .populate("owner_id", "firstname")
-        .populate("employees")
-        .populate("menus");
+      const restaurant = await RestaurantModel.findById(restaurantId).select("news newsManualOrder __v");
 
       if (!restaurant) {
         return res.status(404).json({ message: "Restaurant not found." });
@@ -161,10 +195,11 @@ router.put(
       if (title !== undefined) restaurant.news[newsIndex].title = title;
       if (description !== undefined)
         restaurant.news[newsIndex].description = description;
-      if (visible !== undefined) {
-        restaurant.news[newsIndex].visible =
-          visible === "true" || visible === true;
-      }
+      const item = restaurant.news[newsIndex];
+      const wasScheduled = item.scheduledAt && !isPublicNews(item);
+      Object.assign(item, req.publication);
+      if (item.scheduledAt) item.published_at = item.scheduledAt;
+      else if (wasScheduled) item.published_at = new Date();
 
       // Suppression de l'image existante si `removeImage` est true
       if (removeImage === "true" && restaurant.news[newsIndex].imagePublicId) {
@@ -191,14 +226,11 @@ router.put(
       }
 
       await restaurant.save();
-      const updatedRestaurant = await RestaurantModel.findById(restaurantId)
-        .populate("owner_id", "firstname")
-        .populate("employees")
-        .populate("menus");
+      const updatedRestaurant = await RestaurantModel.findById(restaurantId).select("news newsManualOrder");
 
       res.status(200).json({
         message: "News updated successfully",
-        restaurant: updatedRestaurant,
+        restaurant: managerResponse(updatedRestaurant),
       });
     } catch (error) {
       console.error("Error updating news:", error);
@@ -244,14 +276,11 @@ router.delete("/restaurants/:id/news/:newsId", async (req, res) => {
     await restaurant.save();
 
     // Renvoyer le restaurant mis à jour
-    const updatedRestaurant = await RestaurantModel.findById(restaurantId)
-      .populate("owner_id", "firstname")
-      .populate("employees")
-      .populate("menus");
+    const updatedRestaurant = await RestaurantModel.findById(restaurantId).select("news newsManualOrder");
 
     res.status(200).json({
       message: "News deleted successfully",
-      restaurant: updatedRestaurant,
+      restaurant: managerResponse(updatedRestaurant),
     });
   } catch (error) {
     console.error("Error deleting news:", error);
