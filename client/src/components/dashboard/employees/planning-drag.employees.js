@@ -80,7 +80,7 @@ export function usePlanningDrag(commands, rows) {
       current.timer = setTimeout(() => {
         current.moved = true;
         element.dataset.dragSelected = "true";
-      }, 1500);
+      }, 500);
       window.addEventListener("touchstart", abort, options);
       window.addEventListener("touchcancel", abort, options);
       window.addEventListener("touchmove", (e) => {

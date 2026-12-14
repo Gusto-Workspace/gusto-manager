@@ -25,22 +25,37 @@ import {
   default as CatalogHeaderDashboardComponent,
 } from "../_shared/catalog-header.dashboard.component";
 
-import { DndContext, closestCenter } from "@dnd-kit/core";
+import { createPortal } from "react-dom";
+import { DndContext, DragOverlay, closestCenter } from "@dnd-kit/core";
+import { restrictToWindowEdges } from "@dnd-kit/modifiers";
 import { arrayMove, SortableContext, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 
 function SortableArticle({ item, className, children }) {
   const { setNodeRef, setActivatorNodeRef, attributes, listeners, transform, transition, isDragging } =
     useSortable({id:item._id});
+  const handle = <DragMultiSvg width={18} height={18} />;
   return (
-    <article ref={setNodeRef} className={"relative " + className}
-      style={{transform: CSS.Transform.toString(transform), transition, zIndex: isDragging ? 1 : undefined}}>
-      <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners}
-        aria-label={"Déplacer " + item.title} className="absolute left-2 top-2 p-3 touch-none cursor-grab active:cursor-grabbing">
-        <DragMultiSvg width={18} height={18} />
-      </button>
-      {children}
-    </article>
+    <>
+      <article ref={setNodeRef} className={"relative " + className}
+        style={{transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0 : 1}}>
+        <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners}
+          aria-label={"Déplacer " + item.title} className="absolute left-2 top-2 p-3 touch-none cursor-grab active:cursor-grabbing">
+          {handle}
+        </button>
+        {children}
+      </article>
+      {isDragging && createPortal(
+        <DragOverlay modifiers={[restrictToWindowEdges]} dropAnimation={null}
+          style={{ maxHeight: "100dvh", maxWidth: "100vw", pointerEvents: "none" }}>
+          <article aria-hidden="true" inert="" className={"relative h-full overflow-hidden " + className}>
+            <span className="absolute left-2 top-2 p-3">{handle}</span>
+            {children}
+          </article>
+        </DragOverlay>,
+        document.body,
+      )}
+    </>
   );
 }
 

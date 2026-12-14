@@ -354,12 +354,12 @@ export default function PlanningEmployeesComponent() {
   });
   const filteredEmployees = useMemo(() => {
     const query = normalizePlanningText(searchTerm);
-    return visiblePlanningEmployees(allEmployees, commands.hiddenShifts).filter((employee) =>
+    return visiblePlanningEmployees(allEmployees, commands.hiddenShifts, commands.preview).filter((employee) =>
       (!selectedEmployeeId || String(employee._id) === selectedEmployeeId) &&
       [employee.name, employee.post, ...employee.shifts.map((shift) => shift.position)]
         .some((value) => normalizePlanningText(value ?? "").includes(query)),
     );
-  }, [allEmployees, commands.hiddenShifts, searchTerm, selectedEmployeeId]);
+  }, [allEmployees, commands.hiddenShifts, commands.preview, searchTerm, selectedEmployeeId]);
   const employeeColors = useMemo(() => new Map(allEmployees.map((employee, index) => [String(employee._id), index])), [allEmployees]);
   const noPost = t("planning:grid.noPost");
   const grid = useMemo(() => buildPlanningGrid(filteredEmployees, period, group, noPost), [filteredEmployees, period, group, noPost]);

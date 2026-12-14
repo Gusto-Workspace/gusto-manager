@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   cellCopyTargets, cellShiftEntries, copyDestinations, dropEntry, isSourceCell,
-  rectangleCells, eventsInCell,
+  rectangleCells, eventsInCell, previewPlanningAction, visiblePlanningEmployees,
 } from "../src/components/dashboard/employees/planning-actions.utils.mjs";
 
 const shift = (id, resourceId, date) => ({
@@ -10,6 +10,27 @@ const shift = (id, resourceId, date) => ({
 });
 const cell = (employeeId, date) => ({ employeeId, date });
 const monday = "2026-11-16";
+
+for (const operation of ["move", "copy"]) {
+  test(`${operation}: immediate preview, live confirmation without duplicates and rollback`, () => {
+    const source = { _id: "s", start: "2026-03-26T21:00:00Z", end: "2026-03-27T01:00:00Z" };
+    const employees = [{ _id: "a", shifts: [source] }, { _id: "b", shifts: [] }];
+    const entries = [{ employeeId: "a", shiftId: "s", targetEmployeeId: "b", date: "2026-03-30" }];
+    const preview = previewPlanningAction(employees, { operation, entries, requestId: "test" });
+    const hidden = new Set();
+    const [origin, target] = visiblePlanningEmployees(employees, hidden, preview);
+    assert.equal(origin.shifts.length, operation === "move" ? 0 : 1);
+    assert.equal(target.shifts.length, 1);
+    const [placed] = target.shifts;
+    assert.equal(placed.start.toISOString(), "2026-03-30T20:00:00.000Z");
+    assert.equal(placed.end.toISOString(), "2026-03-31T00:00:00.000Z");
+    const saved = { ...placed, _id: operation === "move" ? "s" : "new" };
+    const live = [origin, { _id: "b", shifts: [saved] }];
+    assert.deepEqual(visiblePlanningEmployees(live, hidden, preview), live);
+    assert.equal(visiblePlanningEmployees(live, hidden, null), live);
+    assert.deepEqual(visiblePlanningEmployees(employees, hidden, null).map(e => e.shifts), [[source], []]);
+  });
+}
 
 test("the handle previews inclusive horizontal, vertical and rectangular ranges in both directions", () => {
   const rows = ["alice", "ben", "cam"];
