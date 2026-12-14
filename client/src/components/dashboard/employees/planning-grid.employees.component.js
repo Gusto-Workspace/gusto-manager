@@ -40,7 +40,7 @@ import CatalogHeaderDashboardComponent from "../_shared/catalog-header.dashboard
 import { eventsInCell } from "./planning-actions.utils.mjs";
 import {
   CellSelection, cellInteractionProps, DragPreview, DropChoices,
-  ShiftContextMenu, ShiftMenuTrigger, usePlanningDrag, useShiftMenu,
+  ShiftContextMenu, usePlanningDrag, useShiftMenu,
 } from "./planning-drag.employees";
 
 const EMPLOYEE_COLORS = [
@@ -286,7 +286,7 @@ function ShiftCard({
   const { commands, drag, menuState } = interactions;
   const interactive = commands?.enabled && !event.isLeave;
   return <div
-    className={`${styles.shiftItem} ${mode === "day" ? styles.dayShiftItem : ""} ${interactive ? styles.manageableShift : ""}`}
+    className={`${styles.shiftItem} ${mode === "day" ? styles.dayShiftItem : ""}`}
     style={style}
     data-planning-shift={event.id}
   >
@@ -330,8 +330,6 @@ function ShiftCard({
         <UtensilsCrossed className={styles.meal} size={12} aria-hidden="true" />
       )}
     </button>
-    {interactive && mode !== "month" && <ShiftMenuTrigger shift={event} {...{ menuState, cell }} busy={commands.busy}
-      label={`${commands.label("menu")} · ${description}`} />}
   </div>;
 }
 

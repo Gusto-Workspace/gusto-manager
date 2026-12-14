@@ -14,6 +14,10 @@
   max-block-size: var(--grid-available-height);
   min-width: 0;
 
+  @media (max-width: 767px) {
+    min-block-size: max(360px, 60svh);
+  }
+
   @media (min-width: 768px) and (pointer: coarse) {
     block-size: var(--grid-available-height);
   }
@@ -513,35 +517,6 @@
 .shiftItem:focus-within {
   z-index: 2;
 }
-.shiftMenuTrigger {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border: 1px solid #c8d5e8;
-  border-radius: 50%;
-  background: #fff;
-  color: #31466a;
-  opacity: 0;
-  z-index: 2;
-}
-.shiftItem:hover .shiftMenuTrigger,
-.shiftItem:has(.shift:focus-visible) .shiftMenuTrigger,
-.shiftMenuTrigger:focus-visible,
-.shiftMenuTrigger[aria-expanded="true"] {
-  opacity: 1;
-}
-.shiftMenuTrigger:hover {
-  background: #e8efff;
-}
-.manageableShift:hover .meal,
-.manageableShift:has(:focus-visible) .meal,
-.manageableShift:has(.shiftMenuTrigger[aria-expanded="true"]) .meal {
-  opacity: 0;
-}
 .dropCell:has(> .cellSelect) > .cellContent > :is(.shiftItem, .more) {
   margin-right: 16px;
 }
@@ -885,14 +860,6 @@
   background: #fff1f3;
   color: #8a2338;
   font-size: 13px;
-}
-@media (hover: none) {
-  .shiftMenuTrigger {
-    opacity: 1;
-  }
-  .manageableShift .meal {
-    opacity: 0;
-  }
 }
 .dayShift:focus-visible,
 .shift:focus-visible {
