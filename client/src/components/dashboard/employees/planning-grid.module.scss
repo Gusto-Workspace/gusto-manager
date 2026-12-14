@@ -10,8 +10,13 @@
 .gridFrame {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
-  max-block-size: max(230px, var(--grid-available-height, calc(100dvh - 246px)));
+  --grid-available-height: max(230px, calc(100dvh - var(--grid-top, 222px) - 24px));
+  max-block-size: var(--grid-available-height);
   min-width: 0;
+
+  @media (min-width: 768px) and (pointer: coarse) {
+    block-size: var(--grid-available-height);
+  }
 }
 
 .toolbar,
