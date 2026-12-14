@@ -472,22 +472,18 @@ export function PlanningGrid({
   const frameRef = useRef(null);
   useEffect(() => {
     const frame = frameRef.current;
-    const viewport = window.visualViewport;
     function resize() {
       const top = frame.getBoundingClientRect().top + window.scrollY;
-      const height = (viewport?.height ?? window.innerHeight) - top - 24;
-      frame.style.setProperty("--grid-available-height", `${Math.floor(height)}px`);
+      frame.style.setProperty("--grid-top", `${Math.ceil(top)}px`);
     }
     resize();
     const observer = new ResizeObserver(resize);
     const main = frame.closest("main");
     observer.observe(main || frame.parentElement);
     window.addEventListener("resize", resize);
-    viewport?.addEventListener("resize", resize);
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", resize);
-      viewport?.removeEventListener("resize", resize);
     };
   }, []);
   const { t, i18n } = useTranslation("employees");
