@@ -13,6 +13,7 @@ import { GlobalContext } from "@/contexts/global.context";
 
 // SVG
 import {
+  DragMultiSvg,
   DeleteSvg,
   EditSvg,
   NewsSvg,
@@ -24,10 +25,56 @@ import {
   default as CatalogHeaderDashboardComponent,
 } from "../_shared/catalog-header.dashboard.component";
 
+import { DndContext, closestCenter } from "@dnd-kit/core";
+import { arrayMove, SortableContext, useSortable } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+
+function SortableArticle({ item, className, children, disabled }) {
+  const { setNodeRef, setActivatorNodeRef, attributes, listeners, transform, transition, isDragging } =
+    useSortable({id:item._id, disabled});
+  return (
+    <article ref={setNodeRef} className={"relative " + className}
+      style={{transform: CSS.Transform.toString(transform), transition, zIndex: isDragging ? 1 : undefined}}>
+      <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners}
+        aria-label={"Déplacer " + item.title} className="absolute left-2 top-2 p-3 touch-none cursor-grab active:cursor-grabbing">
+        <DragMultiSvg width={18} height={18} />
+      </button>
+      {children}
+    </article>
+  );
+}
+
 export default function ListNewsComponent(props) {
   const { t } = useTranslation("news");
   const router = useRouter();
   const { restaurantContext } = useContext(GlobalContext);
+  const [savingOrder, setSavingOrder] = useState(false);
+  const [orderError, setOrderError] = useState("");
+  const ids = (props.news || []).map((item) => item._id);
+  async function reorder({active, over}) {
+    if (!over || active.id === over.id || savingOrder) return;
+    const restaurantId = restaurantContext.restaurantData._id;
+    setSavingOrder(true);
+    setOrderError("");
+    try {
+      const {data} = await axios.put(
+        `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/news/order`,
+        {ids:arrayMove(ids, ids.indexOf(active.id), ids.indexOf(over.id))},
+      );
+      restaurantContext.setRestaurantData((prev) => prev?._id === restaurantId ? {...prev,news:data.news} : prev);
+    } catch {
+      setOrderError("Classement non enregistré. Rechargez la liste puis réessayez.");
+    } finally {
+      setSavingOrder(false);
+    }
+  }
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const next = Math.min(...(props.news || []).map((item) => Date.parse(item.scheduledAt)).filter((date) => date > now));
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(2147483647, Math.max(0, next - Date.now())));
+    return () => clearTimeout(timer);
+  }, [now, props.news]);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [selectedNews, setSelectedNews] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -98,7 +145,7 @@ export default function ListNewsComponent(props) {
   }
 
   function handleVisibilityToggle(data) {
-    const updatedVisibility = !data.visible;
+    const updatedVisibility = data.visible === false || Date.parse(data.scheduledAt) > now;
 
     axios
       .put(
@@ -158,15 +205,19 @@ export default function ListNewsComponent(props) {
           </div>
         </div>
       ) : (
+        <DndContext collisionDetection={closestCenter} onDragEnd={reorder}>
+          {orderError && <p role="alert" className="text-red">{orderError}</p>}
+          <SortableContext items={ids}>
         <div className="grid grid-cols-1 midTablet:grid-cols-2 desktop:grid-cols-3 gap-6">
           {props.news.map((data) => {
-            const isVisible = data.visible;
+            const scheduled = Date.parse(data.scheduledAt) > now;
+            const isVisible = data.visible !== false && !scheduled;
 
             return (
-              <article key={data._id} className={cardCls}>
+              <SortableArticle key={data._id} item={data} className={cardCls} disabled={savingOrder}>
                 {/* Header carte : titre + badge + séparateur */}
                 <div className="flex flex-col items-center gap-2">
-                  <h2 className="text-base tablet:text-lg font-semibold text-darkBlue text-center text-balance min-h-[40px] flex items-center justify-center px-2">
+                  <h2 className="text-base tablet:text-lg font-semibold text-darkBlue text-center text-balance min-h-[40px] flex items-center justify-center px-9">
                     {data.title}
                   </h2>
 
@@ -177,7 +228,11 @@ export default function ListNewsComponent(props) {
                       }`}
                     />
                     <span className="text-darkBlue/70">
-                      {isVisible ? "Visible" : "Non visible"}
+                      {scheduled
+                        ? "Programmée le " + new Date(data.scheduledAt).toLocaleString("fr-FR", {
+                            timeZone: "Europe/Paris", dateStyle: "short", timeStyle: "short",
+                          }) + " (Paris)"
+                        : isVisible ? "En ligne" : "Hors ligne"}
                     </span>
                   </div>
 
@@ -241,7 +296,7 @@ export default function ListNewsComponent(props) {
                       />
                     </div>
                     <span className={actionLabelCls}>
-                      {isVisible ? "Visible" : "Non visible"}
+                      {isVisible ? "Mettre hors ligne" : "Publier maintenant"}
                     </span>
                   </button>
 
@@ -286,10 +341,12 @@ export default function ListNewsComponent(props) {
                     <span className={actionLabelCls}>{t("buttons.edit")}</span>
                   </button>
                 </div>
-              </article>
+              </SortableArticle>
             );
           })}
         </div>
+          </SortableContext>
+        </DndContext>
       )}
 
       {/* Modal suppression */}

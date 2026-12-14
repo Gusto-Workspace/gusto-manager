@@ -1,3 +1,4 @@
+import { previewBankHold } from "@/_assets/utils/bank-hold";
 import { useState, useEffect, useMemo } from "react";
 import CustomerSuggestions from "../../reservations/customer-suggestions.reservations.component";
 import dynamic from "next/dynamic";
@@ -864,8 +865,8 @@ export default function AddReservationComponent(props) {
   const [modalMsg, setModalMsg] = useState("");
   const [postModalRedirect, setPostModalRedirect] = useState(false);
 
-  const bankHoldFeatureEnabled = Boolean(
-    props.restaurantData?.reservationsSettings?.bank_hold?.enabled,
+  const bankHoldFeatureEnabled = previewBankHold(
+    props.restaurantData, reservationData.reservationDate, reservationData.reservationTime,
   );
 
   const shouldRequestBankHold =
@@ -1502,7 +1503,7 @@ export default function AddReservationComponent(props) {
       if (reservation) props.applyReservationUpdate?.(reservation);
 
       // ✅ MODALE: table réassignée
-      if (tableReassigned) {
+      if (tableReassigned && !response.data?.bankHoldRequested) {
         const oldName = tableChange?.oldTableName || "la table initiale";
         const newName = tableChange?.newTableName || "une autre table";
         setModalTitle("Table réassignée");
@@ -1514,16 +1515,19 @@ export default function AddReservationComponent(props) {
         return; // on attend la fermeture de la modale pour redirect
       }
 
-      const { bankHoldRequested, emailSent } = response.data || {};
+      const { bankHoldRequested, emailSent, redirectUrl } = response.data || {};
 
       if (bankHoldRequested) {
-        setModalTitle(
-          emailSent ? "Empreinte bancaire demandée" : "Réservation créée",
-        );
+        setModalTitle("Validation de carte nécessaire");
+        const action = emailSent
+          ? "Un e-mail de validation a été envoyé au client."
+          : redirectUrl
+            ? "Échec de l’envoi. Transmettez ce lien au client avant l’expiration de la demande " + redirectUrl
+            : "Échec de l’envoi. Renvoyez le lien depuis la réservation.";
         setModalMsg(
-          emailSent
-            ? "La réservation a bien été créée en attente d’empreinte bancaire. Un email a été envoyé au client pour valider sa carte."
-            : "La réservation a bien été créée en attente d’empreinte bancaire, mais l’email n’a pas pu être envoyé automatiquement. Vous pourrez prévoir un renvoi depuis le détail de la réservation.",
+          (isEditing ? "Le nouveau créneau" : "La réservation") +
+            " reste en attente de validation de la carte. " + action +
+            (tableReassigned ? " Nouvelle table " + tableChange?.newTableName : ""),
         );
         setPostModalRedirect(true);
         setModalOpen(true);

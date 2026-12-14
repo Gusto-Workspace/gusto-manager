@@ -227,6 +227,18 @@ test("validates role, live employee permission, restaurant and current service d
   assert.equal(writes.length, 1);
 });
 
+test("les listes privées refusent le propriétaire d’un autre restaurant", async (t) => {
+  fixture(t);
+  for (const suffix of ["", "/manual-tables", "/unassigned-tables"]) {
+    const result = await request("get", basePath + suffix, {
+      user: { role: "owner", id: ids.otherRestaurant },
+      query: { from: serviceDay, to: serviceDay },
+    });
+    assert.equal(result.statusCode, 403);
+    assert.equal(result.body.reservations, undefined);
+  }
+});
+
 test("authenticated list includes arrival, public detail and idempotent booking omit it", async (t) => {
   fixture(t);
   await arrivalRequest(true);

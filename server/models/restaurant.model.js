@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { orderedNews } = require("../services/shared/news-publication.service");
 const {
   DEFAULT_SMS_TEMPLATE,
 } = require("../services/sms/sms-message.service");
@@ -131,6 +132,14 @@ const floorplanSchema = new mongoose.Schema(
 const reservationBankHoldSchema = new mongoose.Schema(
   {
     enabled: { type: Boolean, default: false },
+    schedule: {
+      type: new mongoose.Schema({
+        start: String,
+        end: String,
+        services: [String],
+      }, { _id: false }),
+      default: null,
+    },
     amount_per_person: { type: Number, min: 0, default: 0 },
   },
   { _id: false },
@@ -671,11 +680,12 @@ const giftCardPurchaseSchema = new mongoose.Schema({
 // Sous-schéma pour les actualités
 const newsSchema = new mongoose.Schema({
   title: { type: String, required: true },
-  description: { type: String, required: true },
+  description: { type: String, default: "" },
   image: { type: String },
   imagePublicId: { type: String },
   visible: { type: Boolean, default: true },
   published_at: { type: Date, default: Date.now },
+  scheduledAt: Date,
 });
 
 // Sous-schéma pour les réseaux sociaux
@@ -756,6 +766,7 @@ const restaurantSchema = new mongoose.Schema({
   drink_categories: { type: [drinkCategorySchema], default: [] },
   wine_categories: { type: [wineCategorySchema], default: [] },
   news: { type: [newsSchema], default: [] },
+  newsManualOrder: Boolean,
   menus: [{ type: mongoose.Schema.Types.ObjectId, ref: "Menu" }],
   giftCards: { type: [giftCardSchema], default: [] },
   purchasesGiftCards: { type: [giftCardPurchaseSchema], default: [] },
@@ -772,6 +783,16 @@ const restaurantSchema = new mongoose.Schema({
   planningRevision: { type: Number, select: false },
   giftCardSold: { type: giftCardSoldSchema, default: () => ({}) },
   created_at: { type: Date, default: Date.now },
+});
+
+// Les réponses historiques qui sérialisent directement un restaurant ne doivent
+// jamais diffuser les brouillons ni les publications à venir.
+restaurantSchema.set("toJSON", {
+  transform(_document, data) {
+    if (Array.isArray(data.news)) data.news = orderedNews(data);
+    delete data.newsManualOrder;
+    return data;
+  },
 });
 
 // Index sur le champ owner_id pour récupérer rapidement les restaurants d'un propriétaire

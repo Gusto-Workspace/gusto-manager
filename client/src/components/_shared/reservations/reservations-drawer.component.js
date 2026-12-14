@@ -203,9 +203,21 @@ export default function ReservationsDrawerComponent({
 
   const bankHold = reservation?.bankHold || {};
   const bankHoldEnabled = Boolean(bankHold?.enabled);
-  const bankHoldStatus = String(bankHold?.status || "none");
+  const bankHoldStatus = bankHold.moveReleaseTarget
+    ? "release_pending"
+    : String(bankHold?.status || "none");
+  const releaseWarning =
+    bankHoldStatus === "release_pending"
+      ? "Libération en cours ou incertaine. Vérifiez Stripe avant de reprendre le report."
+      : bankHoldStatus === "released" && !bankHoldEnabled && bankHold.lastError;
 
   const bankHoldStatusUi = useMemo(() => {
+    if (bankHoldStatus === "release_pending") {
+      return {
+        cls: "bg-red/10 text-red border-red/30",
+        label: "À vérifier",
+      };
+    }
     if (bankHoldStatus === "authorized") {
       return {
         cls: "bg-green/10 text-green border-green/30",
@@ -724,6 +736,11 @@ export default function ReservationsDrawerComponent({
           </div>
 
           {/* Empreinte bancaire */}
+          {releaseWarning ? (
+            <p role="alert" className="mt-4 rounded-2xl border border-red/20 bg-red/10 px-4 py-3 text-sm text-red">
+              {releaseWarning}
+            </p>
+          ) : null}
           {bankHoldEnabled ? (
             <div className="mt-4 rounded-2xl bg-white/60 border border-darkBlue/10 shadow-sm overflow-hidden">
               <button

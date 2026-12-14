@@ -92,6 +92,7 @@ async function upsertCustomerReservationHistory(
 // ✅ Upsert “identité” + complète first/last si vides (sans écraser)
 async function upsertCustomer({
   restaurantId,
+  companyName,
   firstName,
   lastName,
   email,
@@ -122,6 +123,7 @@ async function upsertCustomer({
   };
 
   // ✅ email: on peut le mettre à jour (et il reste unique)
+  if (companyName) update.$set.companyName = companyName;
   if (emailNorm) {
     const rawEmail = String(email || "").trim();
     update.$set.email = rawEmail;

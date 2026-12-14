@@ -60,47 +60,47 @@ async function lockReservationForBankHold(reservationId) {
   );
 }
 
-async function releaseBankHoldLock(reservationId) {
-  await ReservationModel.updateOne(
-    { _id: reservationId },
-    {
-      $unset: {
-        "bankHold.processingLockedAt": 1,
-      },
-    },
-  );
+function currentLock(locked) {
+  return {
+    _id: locked._id,
+    "bankHold.status": "card_saved",
+    "bankHold.processingLockedAt": locked.bankHold.processingLockedAt,
+  };
 }
 
-async function markBankHoldAuthorized(reservationId, paymentIntent) {
-  await ReservationModel.updateOne(
-    { _id: reservationId },
-    {
-      $set: {
-        "bankHold.paymentIntentId": paymentIntent.id || "",
-        "bankHold.status": "authorized",
-        "bankHold.authorizedAt": new Date(),
-        "bankHold.lastError": "",
-      },
-      $unset: {
-        "bankHold.processingLockedAt": 1,
-      },
+async function releaseBankHoldLock(locked) {
+  await ReservationModel.updateOne(currentLock(locked), {
+    $unset: {
+      "bankHold.processingLockedAt": 1,
     },
-  );
+  });
 }
 
-async function markBankHoldFailed(reservationId, message) {
-  await ReservationModel.updateOne(
-    { _id: reservationId },
-    {
-      $set: {
-        "bankHold.status": "failed",
-        "bankHold.lastError": String(message || "Autorisation impossible."),
-      },
-      $unset: {
-        "bankHold.processingLockedAt": 1,
-      },
+async function markBankHoldAuthorized(locked, paymentIntent) {
+  await ReservationModel.updateOne(currentLock(locked), {
+    $set: {
+      "bankHold.paymentIntentId": paymentIntent.id || "",
+      "bankHold.status": "authorized",
+      "bankHold.authorizationScheduledFor": null,
+      "bankHold.authorizedAt": new Date(),
+      "bankHold.lastError": "",
     },
-  );
+    $unset: {
+      "bankHold.processingLockedAt": 1,
+    },
+  });
+}
+
+async function markBankHoldFailed(locked, message) {
+  await ReservationModel.updateOne(currentLock(locked), {
+    $set: {
+      "bankHold.status": "failed",
+      "bankHold.lastError": String(message || "Autorisation impossible."),
+    },
+    $unset: {
+      "bankHold.processingLockedAt": 1,
+    },
+  });
 }
 
 async function runReservationBankHoldAuthorization() {
@@ -123,10 +123,11 @@ async function runReservationBankHoldAuthorization() {
   for (const candidate of candidates) {
     const locked = await lockReservationForBankHold(candidate._id);
     if (!locked) continue;
+    let attempted = false;
 
     try {
       if (!looksDue(locked.bankHold?.authorizationScheduledFor)) {
-        await releaseBankHoldLock(locked._id);
+        await releaseBankHoldLock(locked);
         continue;
       }
 
@@ -135,14 +136,14 @@ async function runReservationBankHoldAuthorization() {
       ).select("name stripeSecretKey");
 
       if (!restaurant) {
-        await markBankHoldFailed(locked._id, "Restaurant introuvable.");
+        await markBankHoldFailed(locked, "Restaurant introuvable.");
         continue;
       }
 
       const stripeSecretKey = getRestaurantStripeSecretKey(restaurant);
       if (!stripeSecretKey) {
         await markBankHoldFailed(
-          locked._id,
+          locked,
           "Clé Stripe du restaurant introuvable.",
         );
         continue;
@@ -150,21 +151,51 @@ async function runReservationBankHoldAuthorization() {
 
       const stripe = new Stripe(stripeSecretKey);
 
-      const paymentIntent = await stripe.paymentIntents.create({
-        amount: Math.round(Number(locked.bankHold?.amountTotal || 0) * 100),
-        currency: locked.bankHold?.currency || "eur",
-        customer: locked.bankHold?.stripeCustomerId,
-        payment_method: locked.bankHold?.stripePaymentMethodId,
-        off_session: true,
-        confirm: true,
-        capture_method: "manual",
-        metadata: buildReservationBankHoldStripeMetadata({
-          reservation: locked,
-          type: "reservation_bank_hold_scheduled_authorization",
-        }),
-      });
+      // Stripe peut oublier une clé après 24 h. En cas d'incertitude prolongée
+      // exiger une vérification manuelle plutôt que recréer une autorisation.
+      const firstAttempt = locked.bankHold.authorizationAttemptedAt;
+      if (firstAttempt && Date.now() - firstAttempt.getTime() >= 23 * 3600000) {
+        await markBankHoldFailed(
+          locked,
+          "Vérifiez l’autorisation dans Stripe avant toute nouvelle demande.",
+        );
+        continue;
+      }
+      if (!firstAttempt) {
+        const saved = await ReservationModel.updateOne(currentLock(locked), {
+          $set: { "bankHold.authorizationAttemptedAt": new Date() },
+        });
+        if (!saved.matchedCount) continue;
+      }
+      attempted = true;
+      const paymentIntent = await stripe.paymentIntents.create(
+        {
+          amount: Math.round(Number(locked.bankHold?.amountTotal || 0) * 100),
+          currency: locked.bankHold?.currency || "eur",
+          customer: locked.bankHold?.stripeCustomerId,
+          payment_method: locked.bankHold?.stripePaymentMethodId,
+          off_session: true,
+          confirm: true,
+          capture_method: "manual",
+          metadata: buildReservationBankHoldStripeMetadata({
+            reservation: locked,
+            type: "reservation_bank_hold_scheduled_authorization",
+          }),
+        },
+        {
+          idempotencyKey:
+            "scheduled-" + locked._id + "-" + locked.bankHold.setupIntentId,
+        },
+      );
+      if (paymentIntent.status !== "requires_capture") {
+        await markBankHoldFailed(
+          locked,
+          "Autorisation bancaire non confirmée.",
+        );
+        continue;
+      }
 
-      await markBankHoldAuthorized(locked._id, paymentIntent);
+      await markBankHoldAuthorized(locked, paymentIntent);
     } catch (e) {
       console.error(
         "[bank-hold-authorization-error]",
@@ -172,8 +203,16 @@ async function runReservationBankHoldAuthorization() {
         e?.raw?.message || e?.message || e,
       );
 
+      // Résultat indéterminé ou persistance interrompue : le verrou empêche
+      // un report jusqu'à la reprise idempotente du traitement automatique.
+      if (
+        attempted &&
+        e.type !== "StripeCardError" &&
+        e.type !== "StripeInvalidRequestError"
+      )
+        continue;
       await markBankHoldFailed(
-        locked._id,
+        locked,
         e?.raw?.message || e?.message || "Autorisation impossible.",
       );
     }

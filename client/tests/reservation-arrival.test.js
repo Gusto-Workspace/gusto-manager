@@ -303,6 +303,7 @@ test("SSE, stale HTTP responses and planned finish converge on the highest arriv
   const eventSource = { close() {} };
   let respond;
   const Context = load("contexts/restaurant.context.js", {
+    "./use-account-profile": () => ({ accountProfile: null, accountProfileError: false }),
     ...utilStub,
     react: hooks.react,
     "next/router": { useRouter: () => ({ pathname: "/dashboard/reservations", query: {} }) },

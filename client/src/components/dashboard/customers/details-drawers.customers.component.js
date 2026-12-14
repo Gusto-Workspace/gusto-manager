@@ -5,6 +5,7 @@ import {
   Phone,
   Mail,
   User,
+  Building2,
   Calendar,
   Gift,
   UserX,
@@ -55,6 +56,7 @@ function getInitials(firstName, lastName) {
 }
 
 export default function DetailsDrawerCustomersComponent({
+  showCompany = false,
   open,
   onClose,
   customer,
@@ -81,6 +83,7 @@ export default function DetailsDrawerCustomersComponent({
   const [form, setForm] = useState({
     firstName: "",
     lastName: "",
+    companyName: "",
     email: "",
     phone: "",
   });
@@ -222,6 +225,7 @@ export default function DetailsDrawerCustomersComponent({
     setForm({
       firstName: customer.firstName || "",
       lastName: customer.lastName || "",
+      companyName: customer.companyName || "",
       email: customer.email || "",
       phone: customer.phone || "",
     });
@@ -254,6 +258,7 @@ export default function DetailsDrawerCustomersComponent({
           setForm({
             firstName: backendCustomer.firstName || "",
             lastName: backendCustomer.lastName || "",
+            companyName: backendCustomer.companyName || "",
             email: backendCustomer.email || "",
             phone: backendCustomer.phone || "",
           });
@@ -362,6 +367,7 @@ export default function DetailsDrawerCustomersComponent({
         {
           firstName: form.firstName,
           lastName: form.lastName,
+          ...(showCompany ? { companyName: form.companyName } : {}),
           email: form.email,
           phone: form.phone,
         },
@@ -673,6 +679,29 @@ export default function DetailsDrawerCustomersComponent({
                   </div>
                 )}
               </div>
+
+              {showCompany && (
+                <div className="flex items-center gap-2 text-sm text-darkBlue/80">
+                  <Building2 aria-hidden="true" className="size-4 mt-0.5 text-darkBlue/40" />
+                  {!isEditing ? (
+                    <p className="min-w-0 break-words">
+                      <span className="sr-only">Raison sociale </span>
+                      {baseCustomer?.companyName || "—"}
+                    </p>
+                  ) : (
+                    <input
+                      aria-label="Raison sociale"
+                      placeholder="Raison sociale"
+                      value={form.companyName || ""}
+                      maxLength={160}
+                      onChange={(e) =>
+                        setForm((p) => ({ ...p, companyName: e.target.value }))
+                      }
+                      className="w-full rounded-xl border border-darkBlue/10 bg-white/70 px-3 py-2 text-sm outline-none"
+                    />
+                  )}
+                </div>
+              )}
 
               {/* Téléphone */}
               <div className="flex items-center gap-2 text-sm text-darkBlue/80">

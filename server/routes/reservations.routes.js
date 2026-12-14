@@ -1,3 +1,8 @@
+const { awaitingMove, renewReservationDayLock, runManualBankHold, RESERVATION_DAY_LOCK_HOLD_MS, reviewMove, bankDate, triggerAt, cancelAuthorization, conflict, recordReleasedMoveFailure } = require("../services/reservations/bank-hold-move.service");
+const { normalizeCompany } = require("../services/customers/company.service");
+const { validSchedule, holdApplies } = require("../services/reservations/bank-hold-schedule.service");
+const { sanitizePublicRestaurantData } = require("../services/shared/public-restaurant-serialization.service");
+
 const express = require("express");
 const mongoose = require("mongoose");
 const Stripe = require("stripe");
@@ -94,8 +99,6 @@ const {
 
 const BANK_HOLD_IMMEDIATE_WINDOW_HOURS = 168; // 7 jours
 
-const BANK_HOLD_SCHEDULE_BEFORE_HOURS = 72;
-const RESERVATION_DAY_LOCK_HOLD_MS = 10 * 1000;
 const RESERVATION_DAY_LOCK_WAIT_MS = 4 * 1000;
 const RESERVATION_DAY_LOCK_RETRY_MS = 120;
 
@@ -1814,10 +1817,7 @@ function computeReminder24hDueAt(reservationDateUTC, reservationTime) {
 
 function computeBankHoldActionExpiresAt(reservationDateUTC, reservationTime) {
   const now = new Date();
-  const reservationDT = buildReservationDateTime(
-    reservationDateUTC,
-    reservationTime,
-  );
+  const reservationDT = bankDate(reservationDateUTC, reservationTime);
 
   const in1h = new Date(now.getTime() + 60 * 60 * 1000);
 
@@ -2124,6 +2124,7 @@ async function ensureReservationCustomerLinked(reservation) {
 
   const customer = await upsertCustomer({
     restaurantId: reservation.restaurant_id,
+    companyName: reservation.customerCompanyName,
     firstName: reservation.customerFirstName,
     lastName: reservation.customerLastName,
     email: reservation.customerEmail,
@@ -2431,6 +2432,13 @@ const PUBLIC_RESERVATION_UPDATE_FIELDS = new Set([
 ]);
 
 function validateProvidedReservationStatus(req, res, next) {
+  if (Object.hasOwn(req.body || {}, "customerCompanyName")) {
+    try {
+      req.body.customerCompanyName = normalizeCompany(req.body.customerCompanyName);
+    } catch (error) {
+      return res.status(400).json({message:error.message});
+    }
+  }
   if (
     Object.hasOwn(req.body || {}, "status") &&
     !RESERVATION_STATUSES.includes(req.body.status)
@@ -2462,6 +2470,192 @@ function sanitizePublicReservationUpdateData(rawData = {}) {
       PUBLIC_RESERVATION_UPDATE_FIELDS.has(key),
     ),
   );
+}
+
+async function prepareBankHoldMove({
+  existing,
+  restaurant,
+  channel,
+  changes,
+  date,
+  time,
+  guests,
+  guard,
+  dayLock,
+}) {
+  const hold = existing.bankHold;
+  if (existing.status === "AwaitingBankHold") {
+    throw conflict(
+      "Le client doit terminer la validation de sa carte avant le report.",
+    );
+  }
+  if (!["Confirmed", "Pending", "Late"].includes(existing.status)) {
+    if (hold?.enabled)
+      throw conflict(
+        "Le statut de cette réservation ne permet pas de reporter son empreinte.",
+      );
+    return null;
+  }
+  if (
+    !["Confirmed", "Pending", "Late"].includes(
+      changes.status || existing.status,
+    )
+  )
+    throw conflict(
+      "Modifiez séparément le statut et le créneau de la réservation.",
+    );
+  const parameters = restaurant.reservationsSettings || {};
+  const cfg = getBankHoldConfig(restaurant, parameters, date, time);
+  // Une dispense accordée en saisie manuelle reste applicable si le créneau
+  // précédent était déjà soumis à empreinte.
+  const waived =
+    existing.source === "dashboard" &&
+    !hold?.enabled &&
+    (hold?.waived ??
+      getBankHoldConfig(
+        restaurant,
+        parameters,
+        existing.reservationDate,
+        existing.reservationTime,
+      ).enabled);
+  const required = cfg.enabled && cfg.amountPerPerson > 0 && !waived;
+  if (!required && !hold?.enabled) {
+    if (hold?.status === "released" && hold.lastError)
+      changes["bankHold.lastError"] = "";
+    return null;
+  }
+  const instant = bankDate(date, time);
+  if (+instant <= Date.now())
+    throw conflict(
+      "Impossible de reporter une empreinte sur un créneau passé.",
+    );
+  const target = instant.toISOString();
+  if (hold?.moveReleaseTarget && hold.moveReleaseTarget !== target)
+    throw conflict(
+      "Une libération est à vérifier. Réessayez le report initial avant de changer de créneau.",
+    );
+  const stripe = getStripeClientForRestaurant(restaurant);
+  let action;
+  try {
+    action = await reviewMove({ hold, required, date: instant, stripe });
+  } catch (error) {
+    if (error.code === "BANK_HOLD_CONFLICT") throw error;
+    throw conflict(
+      "Impossible de vérifier l’empreinte auprès de Stripe. Report non effectué.",
+    );
+  }
+  if (hold?.enabled) await renewReservationDayLock(dayLock);
+  if (action === "keep") {
+    if (hold?.status === "authorized")
+      changes["bankHold.authorizationScheduledFor"] = null;
+    return null;
+  }
+  if (action === "reschedule") {
+    changes["bankHold.authorizationScheduledFor"] = triggerAt(instant);
+    return null;
+  }
+
+  let actionUrl = null;
+  if (action === "request" || action === "renew") {
+    const origin = getPublicWebsiteOrigin(restaurant.website);
+    const email = String(
+      changes.customerEmail ?? existing.customerEmail ?? "",
+    ).trim();
+    if (
+      !stripe ||
+      !origin.startsWith("https://") ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    )
+      throw conflict(
+        "Ce report nécessite une validation carte. Vérifiez Stripe, le site HTTPS et l’e-mail du client.",
+      );
+    if (channel === "public" && email !== existing.customerEmail)
+      throw conflict(
+        "Conservez l’e-mail de la réservation pour valider la carte.",
+      );
+    const plan = buildBankHoldPlan({
+      restaurant,
+      parameters,
+      reservationDateUTC: date,
+      reservationTime: time,
+      numberOfGuests: guests,
+    });
+    if (!plan.enabled)
+      throw conflict(
+        "La validation carte n’est pas disponible pour ce créneau.",
+      );
+    actionUrl = origin + "/reservations/" + existing._id + "/bank-hold";
+    Object.assign(
+      changes,
+      awaitingMove(existing, plan, computeBankHoldActionExpiresAt(date, time)),
+    );
+  } else {
+    changes["bankHold.enabled"] = false;
+    changes["bankHold.status"] = "released";
+    changes["bankHold.releasedAt"] = new Date();
+    changes["bankHold.authorizationScheduledFor"] = null;
+    changes["bankHold.moveReleaseTarget"] = null;
+  }
+  if (action === "release" || action === "renew") {
+    // Mémoriser l'intention avant l'appel distant. Une reprise du même report
+    // relit Stripe, y compris si l'annulation a abouti malgré un timeout.
+    const candidate = ReservationModel.hydrate(existing.toObject());
+    candidate.set(changes);
+    await candidate.validate();
+    const claimed = await ReservationModel.findOneAndUpdate(
+      guard,
+      { $set: { "bankHold.moveReleaseTarget": target } },
+      { new: true },
+    );
+    if (!claimed)
+      throw conflict("La réservation a changé. Rechargez-la avant le report.");
+    guard.updatedAt = claimed.updatedAt;
+    guard["bankHold.moveReleaseTarget"] = target;
+    try {
+      await cancelAuthorization(stripe, hold.paymentIntentId);
+    } catch (error) {
+      if ([400, 402, 404].includes(error.statusCode)) {
+        const intent = await stripe.paymentIntents
+          .retrieve(hold.paymentIntentId)
+          .catch(() => null);
+        if (
+          intent?.id === hold.paymentIntentId &&
+          intent.status === "requires_capture"
+        ) {
+          await ReservationModel.updateOne(guard, {
+            $unset: { "bankHold.moveReleaseTarget": 1 },
+          });
+          throw conflict(
+            "Libération refusée. L’autorisation reste active et la réservation conserve son créneau.",
+          );
+        }
+      }
+      throw conflict(
+        "Libération non confirmée. Vérifiez Stripe et réessayez le même report. Aucune nouvelle empreinte demandée.",
+      );
+    }
+  }
+  return actionUrl;
+}
+
+async function notifyMovedReservation(result) {
+  const { actionUrl, restaurant, updatedReservation: reservation } = result;
+  if (!actionUrl) return {};
+  let emailSent = false;
+  try {
+    const sent = await sendReservationEmail("bankHoldActionRequired", {
+      reservation,
+      restaurant,
+      restaurantName: restaurant.name,
+      actionUrl,
+      expiresAt: reservation.bankHold.expiresAt,
+      bankHoldAmountTotal: reservation.bankHold.amountTotal,
+    });
+    emailSent = !sent?.skipped;
+  } catch {
+    // Le lien reste disponible dans la réponse en cas de panne du service d’envoi.
+  }
+  return { bankHoldRequested: true, emailSent, redirectUrl: actionUrl };
 }
 
 async function updateReservationDetailsInternal({
@@ -2498,6 +2692,11 @@ async function updateReservationDetailsInternal({
       return (
         !field.startsWith("$") &&
         root !== "restaurant_id" &&
+        root !== "source" &&
+        root !== "customer" &&
+        root !== "updatedAt" &&
+        root !== "bankHold" &&
+        root !== "customerCompanyName" &&
         root !== "arrivedAt" &&
         root !== "arrivalRevision"
       );
@@ -2510,6 +2709,9 @@ async function updateReservationDetailsInternal({
     throw createReservationRouteError(400, "status invalide.", "INVALID_PAYLOAD");
   }
 
+  if (existing.status === "AwaitingBankHold" || requestedStatus === "AwaitingBankHold") {
+    throw conflict("Terminez ou annulez la validation carte avant de modifier cette réservation.");
+  }
   const existingDate = normalizeReservationDayToUTC(existing.reservationDate);
   if (!existingDate) {
     throw createReservationRouteError(
@@ -2732,6 +2934,7 @@ async function updateReservationDetailsInternal({
     normalizedDashboardTableInput?.mode === "configured" &&
     !parameters.manage_disponibilities;
   let dayLock = null;
+  let releasedTarget = null;
 
   try {
     if (shouldValidateConfiguredSelection || shouldValidateCoverCapacity) {
@@ -2920,6 +3123,28 @@ async function updateReservationDetailsInternal({
       existing.expiredAt = tmp.expiredAt;
     }
 
+    const guard = {_id:reservationId,restaurant_id:restaurantId,status:existing.status,
+      "bankHold.manualOperation":null,"bankHold.moveReleaseTarget":null,"bankHold.processingLockedAt":null};
+    if (existing.bankHold?.manualOperation || existing.bankHold?.processingLockedAt ||
+        (!touchesDateTime && existing.bankHold?.moveReleaseTarget)) {
+      throw conflict("Opération bancaire en cours. Terminez-la ou reprenez le report initial.");
+    }
+    if (hasReservationDate) guard.reservationDate = existing.reservationDate;
+    let actionUrl = null;
+    if (touchesDateTime) {
+      Object.assign(guard, {
+        updatedAt:existing.updatedAt ?? null, status:existing.status,
+        reservationDate:existing.reservationDate, reservationTime:existing.reservationTime,
+        "bankHold.processingLockedAt":null,
+        "bankHold.moveReleaseTarget":existing.bankHold?.moveReleaseTarget ?? null,
+      });
+      actionUrl = await prepareBankHoldMove({
+        existing,restaurant:restaurantLean,channel,changes:nextUpdateData,
+        date:candidateDate,time:candidateTime,guests:candidateGuests,guard,dayLock,
+      });
+      releasedTarget = guard["bankHold.moveReleaseTarget"];
+      if (releasedTarget) await renewReservationDayLock(dayLock);
+    }
     const shouldRefreshReminder24h = touchesDateTime || statusExplicit;
 
     if (shouldRefreshReminder24h) {
@@ -2948,11 +3173,7 @@ async function updateReservationDetailsInternal({
         }
       : { $set: nextUpdateData };
     const query = ReservationModel.findOneAndUpdate(
-      {
-        _id: reservationId,
-        restaurant_id: restaurantId,
-        ...(hasReservationDate ? { reservationDate: existing.reservationDate } : {}),
-      },
+      guard,
       update,
       { new: true, runValidators: true },
     );
@@ -2960,16 +3181,17 @@ async function updateReservationDetailsInternal({
     const updatedReservation = await query;
 
     if (!updatedReservation) {
-      if (hasReservationDate && await ReservationModel.exists({ _id: reservationId, restaurant_id: restaurantId })) {
+      if ((hasReservationDate || touchesDateTime) && await ReservationModel.exists({ _id: reservationId, restaurant_id: restaurantId })) {
         throw createReservationRouteError(
           409,
-          "La date de la réservation a changé. Réessayez avec le créneau actuel.",
+          "Réservation ou empreinte modifiée. Vérifiez son état et réessayez le même report.",
           "RESERVATION_CHANGED",
         );
       }
       throw createReservationRouteError(404, "Reservation not found");
     }
 
+    releasedTarget = null;
     const previousStatus = String(existing.status || "");
     const updatedStatus = String(updatedReservation.status || "");
 
@@ -2991,10 +3213,21 @@ async function updateReservationDetailsInternal({
     return {
       updatedReservation,
       restaurant: restaurantLean,
+      actionUrl,
       previousReservationSlot,
       tableReassigned,
       tableChange,
     };
+  } catch (error) {
+    if (!releasedTarget) throw error;
+    const released = await recordReleasedMoveFailure(existing, releasedTarget)
+      .catch(() => null);
+    if (!released)
+      throw conflict(
+        "Empreinte libérée. Résultat du report incertain. Rechargez la réservation et vérifiez sa garantie avant toute nouvelle opération.",
+      );
+    await broadcastReservationUpdated(restaurantId, released);
+    throw conflict(released.bankHold.lastError);
   } finally {
     await releaseReservationDayLock(dayLock);
   }
@@ -3045,6 +3278,12 @@ async function updateReservationStatusInternal({
   }
 
   const prevStatus = String(reservation.status || "");
+  if (reservation.bankHold?.moveReleaseTarget || reservation.bankHold?.processingLockedAt || reservation.bankHold?.manualOperation ||
+      (prevStatus === "AwaitingBankHold" && !["Canceled","Rejected"].includes(nextStatus))) {
+    throw conflict("Terminez d’abord l’opération bancaire ou le report en cours.");
+  }
+  const statusGuard = { _id:reservationId,restaurant_id:restaurantId,status:prevStatus,updatedAt:reservation.updatedAt ?? null,
+    "bankHold.manualOperation":null,"bankHold.moveReleaseTarget":null,"bankHold.processingLockedAt":null };
 
   const previousReservationSlot = {
     restaurantId: String(reservation.restaurant_id),
@@ -3303,12 +3542,13 @@ async function updateReservationStatusInternal({
     reservation.reminder24hLockedAt = reminderFields.reminder24hLockedAt;
 
     if (ARRIVAL_HISTORY_STATUSES.includes(nextStatus)) {
+      reservation.$where = statusGuard;
       await reservation.save();
     } else {
       await reservation.validate();
       const changes = reservation.getChanges();
       reservation = await ReservationModel.findOneAndUpdate(
-        { _id: reservationId, restaurant_id: restaurantId, status: prevStatus },
+        statusGuard,
         {
           ...changes,
           $set: { ...changes.$set, arrivedAt: null },
@@ -3365,8 +3605,19 @@ async function updateReservationStatusInternal({
   }
 }
 
-function getBankHoldConfig(parameters = {}) {
-  const enabled = Boolean(parameters?.bank_hold?.enabled);
+function getBankHoldConfig(
+  restaurant,
+  parameters,
+  reservationDateUTC,
+  reservationTime,
+) {
+  const enabled = holdApplies(
+    parameters?.bank_hold,
+    reservationDateUTC,
+    reservationTime,
+    parameters?.bank_hold?.schedule &&
+      getReservationDayHours({ restaurant, parameters, reservationDateUTC }),
+  );
   const amountPerPerson = Math.max(
     0,
     Number(parameters?.bank_hold?.amount_per_person || 0),
@@ -3383,7 +3634,7 @@ function computeBankHoldAmountTotal(amountPerPerson, numberOfGuests) {
 }
 
 function computeHoursUntilReservation(reservationDateUTC, reservationTime) {
-  const dt = buildReservationDateTime(reservationDateUTC, reservationTime);
+  const dt = bankDate(reservationDateUTC, reservationTime);
   if (!dt || Number.isNaN(dt.getTime())) return null;
   return (dt.getTime() - Date.now()) / 3600000;
 }
@@ -3398,14 +3649,7 @@ function shouldUseImmediateBankHold(reservationDateUTC, reservationTime) {
 }
 
 function computeAuthorizationScheduledFor(reservationDateUTC, reservationTime) {
-  const dt = buildReservationDateTime(reservationDateUTC, reservationTime);
-  if (!dt || Number.isNaN(dt.getTime())) return null;
-
-  const scheduled = new Date(
-    dt.getTime() - BANK_HOLD_SCHEDULE_BEFORE_HOURS * 3600000,
-  );
-
-  return scheduled.getTime() < Date.now() ? new Date() : scheduled;
+  return triggerAt(bankDate(reservationDateUTC, reservationTime));
 }
 
 function getRestaurantStripeSecretKey(restaurant) {
@@ -3434,7 +3678,7 @@ function buildBankHoldPlan({
   reservationTime,
   numberOfGuests,
 }) {
-  const cfg = getBankHoldConfig(parameters);
+  const cfg = getBankHoldConfig(restaurant, parameters, reservationDateUTC, reservationTime);
   const stripeSecretKey = getRestaurantStripeSecretKey(restaurant);
 
   const amountTotal = computeBankHoldAmountTotal(
@@ -3515,6 +3759,10 @@ function buildStripeCustomerPayloadFromReservation(reservation) {
   };
 }
 
+function bankHoldAttempt(reservation, operation) {
+  return {idempotencyKey: ["hold",reservation._id,Number(reservation.bankHold.expiresAt),operation].join("-")};
+}
+
 async function ensureStripeCustomerForReservation(stripe, reservation) {
   const existing = String(reservation?.bankHold?.stripeCustomerId || "").trim();
   const customerPayload =
@@ -3532,7 +3780,7 @@ async function ensureStripeCustomerForReservation(stripe, reservation) {
     }
   }
 
-  const customer = await stripe.customers.create(customerPayload);
+  const customer = await stripe.customers.create(customerPayload,bankHoldAttempt(reservation,"customer"));
 
   reservation.bankHold.stripeCustomerId = customer.id;
   await reservation.save();
@@ -3555,7 +3803,7 @@ async function createPublicBankHoldIntent({ stripe, reservation, flow }) {
         reservation,
         type: "reservation_bank_hold_setup",
       }),
-    });
+    },bankHoldAttempt(reservation,"setup"));
 
     return {
       type: "setup",
@@ -3575,7 +3823,7 @@ async function createPublicBankHoldIntent({ stripe, reservation, flow }) {
       reservation,
       type: "reservation_bank_hold_payment",
     }),
-  });
+  },bankHoldAttempt(reservation,"payment"));
 
   return {
     type: "payment",
@@ -4216,15 +4464,21 @@ async function finalizePublicBankHoldReservation({
   }
 
   const autoAccept = Boolean(restaurant?.reservationsSettings?.auto_accept);
-  const finalStatus = autoAccept ? "Confirmed" : "Pending";
+  const finalStatus = reservation.bankHold?.resumeStatus || (autoAccept ? "Confirmed" : "Pending");
   let bankHoldUpdates = {};
   let paymentIntentToRelease = "";
+  const expectedType = reservation.bankHold?.flow === "scheduled" ? "setup" : "payment";
+  const expectedId = expectedType === "setup" ? reservation.bankHold?.setupIntentId : reservation.bankHold?.paymentIntentId;
+  if (intentType !== expectedType || !expectedId || expectedId !== intentId) {
+    throw new Error("Cette validation ne correspond pas à l’empreinte en attente.");
+  }
 
   if (intentType === "setup") {
     const setupIntent = await stripe.setupIntents.retrieve(intentId);
 
-    if (!setupIntent || setupIntent.status !== "succeeded") {
-      throw new Error("Enregistrement de carte non finalisé.");
+    if (!setupIntent || setupIntent.status !== "succeeded" || !setupIntent.payment_method ||
+        setupIntent.customer !== reservation.bankHold.stripeCustomerId) {
+      throw conflict("Enregistrement de carte non finalisé.");
     }
 
     if (
@@ -4250,9 +4504,11 @@ async function finalizePublicBankHoldReservation({
       throw new Error("PaymentIntent introuvable.");
     }
 
-    const validStatuses = new Set(["requires_capture", "succeeded"]);
-    if (!validStatuses.has(String(paymentIntent.status || ""))) {
-      throw new Error("Autorisation bancaire non finalisée.");
+    if (paymentIntent.status !== "requires_capture" ||
+        paymentIntent.customer !== reservation.bankHold.stripeCustomerId ||
+        paymentIntent.amount_capturable !== Math.round(reservation.bankHold.amountTotal * 100) ||
+        paymentIntent.currency !== reservation.bankHold.currency) {
+      throw conflict("Autorisation bancaire non finalisée.");
     }
 
     if (
@@ -4297,6 +4553,7 @@ async function finalizePublicBankHoldReservation({
     {
       _id: reservationId,
       status: "AwaitingBankHold",
+      [expectedType === "setup" ? "bankHold.setupIntentId" : "bankHold.paymentIntentId"]:expectedId,
       $or: [
         { "bankHold.expiresAt": null },
         { "bankHold.expiresAt": { $gt: now } },
@@ -4321,7 +4578,11 @@ async function finalizePublicBankHoldReservation({
   );
 
   if (!finalizedReservation) {
-    if (paymentIntentToRelease) {
+    const alreadyFinal = await ReservationModel.exists({
+      _id:reservationId, "bankHold.paymentIntentId":paymentIntentToRelease,
+      "bankHold.status":{$in:["authorized","captured"]},
+    });
+    if (paymentIntentToRelease && !alreadyFinal) {
       try {
         await stripe.paymentIntents.cancel(paymentIntentToRelease);
       } catch (error) {
@@ -4439,7 +4700,7 @@ async function finalizePublicBankHoldReservation({
 
   return {
     reservation: omitReservationArrival(finalizedReservation),
-    restaurant: updatedRestaurant,
+    restaurant: updatedRestaurant && sanitizePublicRestaurantData(updatedRestaurant),
   };
 }
 
@@ -4453,6 +4714,7 @@ async function captureReservationBankHold({ restaurantId, reservationId }) {
     throw new Error("Cette réservation n’appartient pas à ce restaurant.");
   }
 
+  if (reservation.bankHold?.moveReleaseTarget) throw conflict("Libération en cours de vérification. Reprenez le report.");
   if (!reservation.bankHold?.enabled) {
     throw new Error(
       "Aucune empreinte bancaire n’est activée sur cette réservation.",
@@ -4485,9 +4747,11 @@ async function captureReservationBankHold({ restaurantId, reservationId }) {
     type: "reservation_bank_hold_payment",
   });
 
-  const paymentIntent = await stripe.paymentIntents.capture(paymentIntentId, {
-    metadata: bankHoldMetadata,
-  });
+  const paymentIntent = await runManualBankHold(reservation,stripe,"capture",() =>
+    stripe.paymentIntents.capture(paymentIntentId, {
+      metadata: bankHoldMetadata,
+    },{idempotencyKey:"capture-reservation-"+paymentIntentId}));
+  if (paymentIntent.status !== "succeeded") throw conflict("Capture non confirmée. Vérifiez Stripe avant de réessayer.");
 
   const latestChargeId = String(paymentIntent?.latest_charge || "").trim();
   if (latestChargeId) {
@@ -4535,6 +4799,7 @@ async function releaseReservationBankHold({ restaurantId, reservationId }) {
     throw new Error("Cette réservation n’appartient pas à ce restaurant.");
   }
 
+  if (reservation.bankHold?.moveReleaseTarget) throw conflict("Libération en cours de vérification. Reprenez le report.");
   if (!reservation.bankHold?.enabled) {
     throw new Error(
       "Aucune empreinte bancaire n’est activée sur cette réservation.",
@@ -4562,7 +4827,8 @@ async function releaseReservationBankHold({ restaurantId, reservationId }) {
     throw new Error("Clé Stripe restaurant introuvable.");
   }
 
-  const paymentIntent = await stripe.paymentIntents.cancel(paymentIntentId);
+  const paymentIntent = await runManualBankHold(reservation,stripe,"release",() =>
+    cancelAuthorization(stripe,paymentIntentId));
 
   reservation.bankHold.status = "released";
   reservation.bankHold.releasedAt = new Date();
@@ -4626,6 +4892,22 @@ router.put(
             }
           : existing.bank_hold || {};
 
+      if (Object.hasOwn(parameters, "bank_hold")) {
+        const hold = parameters.bank_hold;
+        if (!hold || typeof hold !== "object" || Array.isArray(hold) ||
+            (Object.hasOwn(hold, "enabled") && typeof hold.enabled !== "boolean")) {
+          return res.status(400).json({message:"Paramètres d’empreinte invalides."});
+        }
+        if (!nextBankHold.enabled) nextBankHold.schedule = null;
+        if (nextBankHold.schedule != null) {
+          const settings = { ...existing, ...parameters };
+          const days = settings.same_hours_as_restaurant ? restaurant.opening_hours : settings.reservation_hours;
+          if (!validSchedule(nextBankHold.schedule, [...(days || []), ...(settings.exceptional_openings || [])]) ||
+              !Number.isFinite(nextBankHold.amount_per_person) || nextBankHold.amount_per_person <= 0) {
+            return res.status(400).json({message:"Vérifiez les dates, les services sélectionnés et le montant de l’empreinte."});
+          }
+        }
+      }
       if (
         Boolean(nextBankHold?.enabled) &&
         !getRestaurantStripeSecretKey(restaurant)
@@ -4705,6 +4987,7 @@ router.put(
       const nextReservationSettings = {
         ...existing,
         ...parameters,
+        bank_hold: nextBankHold,
         blocked_ranges: nextBlocked,
         exceptional_openings: nextExceptionalOpenings,
         slot_cover_limits: nextSlotCoverLimits,
@@ -5091,6 +5374,7 @@ router.delete(
 router.post(
   "/restaurants/:id/reservations/table-blocked-ranges",
   authenticateToken,
+  authorizeReservationAccess,
   async (req, res) => {
     const restaurantId = req.params.id;
     const { tableId, startAt, endAt, note } = req.body;
@@ -5169,6 +5453,7 @@ router.post(
 router.delete(
   "/restaurants/:id/reservations/table-blocked-ranges/:rangeId",
   authenticateToken,
+  authorizeReservationAccess,
   async (req, res) => {
     const { id: restaurantId, rangeId } = req.params;
 
@@ -5233,6 +5518,8 @@ router.post(
 
       return res.status(200).json(result);
     } catch (error) {
+      if (error.code === "BANK_HOLD_CONFLICT")
+        return res.status(409).json({ message: error.message });
       console.error("Error finalizing public bank hold:", error);
       return res.status(500).json({
         message:
@@ -5287,6 +5574,7 @@ router.post(
         });
       }
 
+      reservation.$where = {status:"AwaitingBankHold","bankHold.expiresAt":reservation.bankHold.expiresAt};
       let clientSecret = null;
       let intentType = null;
 
@@ -5421,6 +5709,7 @@ router.post(
         });
       }
 
+      reservation.$where = {status:"AwaitingBankHold","bankHold.expiresAt":reservation.bankHold.expiresAt};
       reservation.status = "Canceled";
       reservation.canceledAt = new Date();
 
@@ -5594,6 +5883,7 @@ router.post("/restaurants/:id/reservations/waitlist", validateProvidedReservatio
         restaurant_id: restaurantId,
         idempotencyKey: reservationData.idempotencyKey || null,
         customerFirstName,
+        customerCompanyName: reservationData.customerCompanyName || undefined,
         customerLastName,
         customerEmail,
         customerPhone,
@@ -6254,6 +6544,7 @@ router.post("/restaurants/:id/reservations", validateProvidedReservationStatus, 
           restaurant_id: restaurantId,
           idempotencyKey: reservationData.idempotencyKey || null,
           customerFirstName,
+          customerCompanyName: reservationData.customerCompanyName || undefined,
           customerLastName,
           customerEmail,
           customerPhone,
@@ -6384,6 +6675,7 @@ router.post("/restaurants/:id/reservations", validateProvidedReservationStatus, 
         restaurant_id: restaurantId,
         idempotencyKey: reservationData.idempotencyKey || null,
         customerFirstName,
+        customerCompanyName: reservationData.customerCompanyName || undefined,
         customerLastName,
         customerEmail,
         customerPhone,
@@ -6450,6 +6742,7 @@ router.post("/restaurants/:id/reservations", validateProvidedReservationStatus, 
           "Une autre réservation est en cours de traitement sur cette date. Veuillez réessayer.",
       });
     }
+    if (error.code === "BANK_HOLD_CONFLICT") return res.status(409).json({message:error.message});
     console.error("Error creating reservation:", error);
     return res.status(500).json({ message: "Internal server error" });
   }
@@ -6471,6 +6764,9 @@ router.post(
       const restaurant = await RestaurantModel.findById(restaurantId);
       if (!restaurant)
         return res.status(404).json({ message: "Restaurant not found" });
+      if (!(await canManageRestaurantReservations(req.user, restaurant))) {
+        return res.status(403).json({ message: "Forbidden" });
+      }
 
       const parameters = restaurant?.reservationsSettings || {};
 
@@ -6616,7 +6912,7 @@ router.post(
           reservationData.customerPhone || "",
         ).trim();
 
-        if (requestBankHold && !customerEmail) {
+        if (bankHoldPlan.enabled && !customerEmail) {
           return res.status(400).json({
             message:
               "L’adresse email du client est obligatoire pour envoyer le lien d’empreinte bancaire.",
@@ -6630,6 +6926,7 @@ router.post(
           const newReservation = await ReservationModel.create({
             restaurant_id: restaurantId,
             customerFirstName,
+            customerCompanyName: reservationData.customerCompanyName || undefined,
             customerLastName,
             customerEmail,
             customerPhone,
@@ -6641,6 +6938,7 @@ router.post(
             customer: null,
             status: "Confirmed",
             source: "dashboard",
+            bankHold: { waived: !requestBankHold && getBankHoldConfig(restaurant,parameters,normalizedDay,normalizedTime).enabled },
             pendingExpiresAt: null,
 
             ...buildReminder24hFields({
@@ -6712,6 +7010,7 @@ router.post(
         const newReservation = await ReservationModel.create({
           restaurant_id: restaurantId,
           customerFirstName,
+          customerCompanyName: reservationData.customerCompanyName || undefined,
           customerLastName,
           customerEmail,
           customerPhone,
@@ -6810,6 +7109,7 @@ router.post(
             "Une autre réservation est en cours de traitement sur cette date. Veuillez réessayer.",
         });
       }
+      if (error.code === "BANK_HOLD_CONFLICT") return res.status(409).json({message:error.message});
       console.error("Error creating dashboard reservation:", error);
       return res.status(500).json({ message: "Internal server error" });
     }
@@ -6822,6 +7122,7 @@ router.post(
 router.post(
   "/restaurants/:id/reservations/:reservationId/bank-hold/capture",
   authenticateToken,
+  authorizeReservationAccess,
   async (req, res) => {
     const { id: restaurantId, reservationId } = req.params;
 
@@ -6849,6 +7150,7 @@ router.post(
 router.post(
   "/restaurants/:id/reservations/:reservationId/bank-hold/release",
   authenticateToken,
+  authorizeReservationAccess,
   async (req, res) => {
     const { id: restaurantId, reservationId } = req.params;
 
@@ -7023,6 +7325,13 @@ router.put("/reservations/:reservationId", async (req, res) => {
       result.previousReservationSlot,
     );
 
+    if (result.actionUrl) {
+      return res.status(200).json({
+        ...buildReservationPublicResponse(result.updatedReservation),
+        ...await notifyMovedReservation(result),
+        requiresAction:true, message:"Validez votre carte pour confirmer le nouveau créneau.",
+      });
+    }
     const updatedStatus = String(result.updatedReservation?.status || "");
     const emailType = updatedStatus === "Pending" ? "pending" : "confirmed";
     try {
@@ -7147,6 +7456,7 @@ router.put(
         result.previousReservationSlot,
       );
       return res.status(200).json({
+        ...await notifyMovedReservation(result),
         reservation: await buildRealtimeReservationPayload(
           result.updatedReservation,
         ),
@@ -7174,6 +7484,7 @@ router.put(
 router.delete(
   "/restaurants/:id/reservations/:reservationId",
   authenticateToken,
+  authorizeReservationAccess,
   async (req, res) => {
     const { id: restaurantId, reservationId } = req.params;
 
@@ -7233,8 +7544,11 @@ router.delete(
       }
 
       // delete reservation doc
-      const deletedReservation =
-        await ReservationModel.findByIdAndDelete(reservationId);
+      const deletedReservation = await ReservationModel.findOneAndDelete({
+        _id:reservationId,restaurant_id:restaurantId, updatedAt:reservation.updatedAt ?? null,
+        "bankHold.processingLockedAt":null,"bankHold.moveReleaseTarget":null,"bankHold.manualOperation":null,
+      });
+      if (!deletedReservation) return res.status(409).json({message:"Réservation modifiée ou opération bancaire en cours."});
 
       // ✅ SSE: suppression instantanée pour tous les devices
       broadcastToRestaurant(restaurantId, {
@@ -7346,10 +7660,13 @@ router.get(
       const dateRange = buildReservationDateRange(req.query, { maxDays: 62 });
 
       const restaurant =
-        await RestaurantModel.findById(restaurantId).select("_id");
+        await RestaurantModel.findById(restaurantId).select("_id owner_id");
 
       if (!restaurant) {
         return res.status(404).json({ message: "Restaurant not found" });
+      }
+      if (!(await canManageRestaurantReservations(req.user, restaurant))) {
+        return res.status(403).json({ message: "Forbidden" });
       }
 
       const canReadArrival = await canAccessReservationArrivals(req.user, restaurantId);
@@ -7396,6 +7713,9 @@ router.get(
       const restaurant = await RestaurantModel.findById(restaurantId).lean();
       if (!restaurant) {
         return res.status(404).json({ message: "Restaurant not found" });
+      }
+      if (!(await canManageRestaurantReservations(req.user, restaurant))) {
+        return res.status(403).json({ message: "Forbidden" });
       }
 
       const parameters = restaurant?.reservationsSettings || {};
@@ -7471,6 +7791,9 @@ router.get(
       const restaurant = await RestaurantModel.findById(restaurantId).lean();
       if (!restaurant) {
         return res.status(404).json({ message: "Restaurant not found" });
+      }
+      if (!(await canManageRestaurantReservations(req.user, restaurant))) {
+        return res.status(403).json({ message: "Forbidden" });
       }
 
       const manage = Boolean(

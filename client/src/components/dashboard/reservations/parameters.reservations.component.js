@@ -1,3 +1,4 @@
+import { holdFields } from "@/_assets/utils/bank-hold";
 import { useContext, useState, useEffect, useMemo, useRef } from "react";
 import { useRouter } from "next/router";
 
@@ -198,7 +199,7 @@ export default function ParametersReservationComponent(props) {
       max_covers_dinner: "",
 
       // Empreinte bancaire
-      bank_hold_enabled: false,
+      hold: holdFields(),
       bank_hold_amount_per_person: 0,
 
       // Automatisations
@@ -439,7 +440,7 @@ export default function ParametersReservationComponent(props) {
         max_covers_lunch: nextMaxCoversLunch,
         max_covers_dinner: nextMaxCoversDinner,
 
-        bank_hold_enabled: parameters?.bank_hold?.enabled ?? false,
+        hold: holdFields(parameters?.bank_hold),
         bank_hold_amount_per_person:
           parameters?.bank_hold?.amount_per_person ?? 0,
 
@@ -496,7 +497,7 @@ export default function ParametersReservationComponent(props) {
           ),
         },
         bank_hold: {
-          bank_hold_enabled: parameters?.bank_hold?.enabled ?? false,
+          hold: JSON.stringify(holdFields(parameters?.bank_hold)),
           bank_hold_amount_per_person:
             parameters?.bank_hold?.amount_per_person ?? 0,
         },
@@ -559,7 +560,10 @@ export default function ParametersReservationComponent(props) {
   const max_covers_lunch = watch("max_covers_lunch");
   const max_covers_dinner = watch("max_covers_dinner");
   const deletion_duration_minutes = watch("deletion_duration_minutes");
-  const bank_hold_enabled = watch("bank_hold_enabled");
+  const hold = watch("hold");
+  const bank_hold_enabled = hold?.mode === "always" || hold?.mode === "period";
+  const holdSnapshot = JSON.stringify(hold);
+  const [holdError, setHoldError] = useState("");
   const bank_hold_amount_per_person = watch("bank_hold_amount_per_person");
   const waitlist_enabled = watch("waitlist_enabled");
   const waitlist_public_enabled = watch("waitlist_public_enabled");
@@ -665,12 +669,12 @@ export default function ParametersReservationComponent(props) {
     if (!snap) return;
 
     const next = {
-      bank_hold_enabled: Boolean(bank_hold_enabled),
+      hold: holdSnapshot,
       bank_hold_amount_per_person: Number(bank_hold_amount_per_person ?? 0),
     };
     markSectionDirty("bank_hold", !shallowEqual(snap, next));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bank_hold_enabled, bank_hold_amount_per_person]);
+  }, [holdSnapshot, bank_hold_amount_per_person]);
 
   useEffect(() => {
     const snap = initialSnapRef.current?.waitlist;
@@ -855,12 +859,16 @@ export default function ParametersReservationComponent(props) {
       }
 
       if (sectionKey === "bank_hold") {
+        setHoldError("");
         const bhe = Boolean(bank_hold_enabled);
         const amount = Number(bank_hold_amount_per_person || 0);
 
         partial = {
           bank_hold: {
             enabled: bhe,
+            schedule: hold.mode === "period"
+              ? {start:hold.start, end:hold.end, services:hold.services}
+              : null,
             amount_per_person: bhe ? amount : 0,
           },
         };
@@ -1022,7 +1030,7 @@ export default function ParametersReservationComponent(props) {
       }
       if (sectionKey === "bank_hold") {
         initialSnapRef.current.bank_hold = {
-          bank_hold_enabled: Boolean(bank_hold_enabled),
+          hold: holdSnapshot,
           bank_hold_amount_per_person: Number(bank_hold_amount_per_person ?? 0),
         };
       }
@@ -1105,7 +1113,11 @@ export default function ParametersReservationComponent(props) {
         }
       }
 
-      console.error("Erreur sauvegarde paramètres réservation :", error);
+      if (sectionKey === "bank_hold") {
+        setHoldError(error.response?.data?.message || "Enregistrement impossible.");
+      } else {
+        console.error("Erreur sauvegarde paramètres réservation :", error);
+      }
       return false;
     } finally {
       setSaving(sectionKey, false);
@@ -1195,6 +1207,9 @@ export default function ParametersReservationComponent(props) {
         {/* --- Bloc: Empreinte bancaire --- */}
         <div id="reservation-parameters-bank-hold" tabIndex={-1}>
           <BankHoldParametersComponent
+            restaurant={restaurantContext.restaurantData}
+            setValue={setValue}
+            error={holdError}
             register={register}
             watch={watch}
             errors={errors}
