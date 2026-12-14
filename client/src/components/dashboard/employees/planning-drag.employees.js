@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowRight, Copy, MoreVertical, Trash2 } from "lucide-react";
+import { ArrowRight, Copy, Trash2 } from "lucide-react";
 import { cellCopyTargets, cellKey, dropEntry, isSourceCell } from "./planning-actions.utils.mjs";
 import styles from "./planning-grid.module.scss";
 
@@ -186,13 +186,6 @@ export function ShiftContextMenu({ state, commands }) {
       </button>
     </div>, document.body,
   );
-}
-
-export function ShiftMenuTrigger({ shift, menuState, cell, label, busy }) {
-  return <button type="button" className={styles.shiftMenuTrigger} disabled={busy}
-    aria-label={label} aria-haspopup="menu"
-    aria-expanded={menuState.menu?.event.id === shift.id && menuState.menu.cell.key === cell.key}
-    onClick={(e) => menuState.open(shift, e.currentTarget, cell)}><MoreVertical size={15} aria-hidden="true" /></button>;
 }
 
 function CopyHandle({ cell, interactions }) {
