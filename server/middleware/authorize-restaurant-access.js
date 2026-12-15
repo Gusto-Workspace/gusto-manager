@@ -27,10 +27,10 @@ async function userCanAccessRestaurant(
   if (ownerOnly || user.role !== "employee") return false;
 
   const restaurantId = String(restaurant._id || "");
-  const isListed = (restaurant.employees || []).some(
+  const populatedEmployee = (restaurant.employees || []).find(
     (employee) => String(employee?._id || employee || "") === String(user.id),
   );
-  if (!isListed) return false;
+  if (!populatedEmployee) return false;
   const requiredOptions = Array.isArray(requiredOptionsAny)
     ? requiredOptionsAny.filter(Boolean)
     : requiredOption
@@ -38,19 +38,9 @@ async function userCanAccessRestaurant(
       : [];
   if (!requiredOptions.length) return true;
 
-  if (
-    String(user.restaurantId || "") === restaurantId &&
-    requiredOptions.some((option) => user.options?.[option] === true)
-  ) {
-    return true;
-  }
-
-  const populatedEmployee = (restaurant.employees || []).find(
-    (employee) => String(employee?._id || employee || "") === String(user.id),
-  );
   let profile = getEmployeeProfile(populatedEmployee, restaurantId);
 
-  if (!profile) {
+  if (!Array.isArray(populatedEmployee.restaurantProfiles)) {
     const employee = await EmployeeModel.findById(user.id)
       .select("restaurantProfiles")
       .lean();

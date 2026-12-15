@@ -21,6 +21,7 @@ import { CustomerTagPill } from "@/components/_shared/customers/customer-tags-ui
 import { GlobalContext } from "@/contexts/global.context";
 import useMobileDrawerSwipe from "@/components/_shared/use-mobile-drawer-swipe";
 import ReservationArrivalRow from "./reservation-arrival-row.component";
+import { buildReservationDateTime } from "@/_assets/utils/reservation-service-time";
 
 const CLOSE_MS = 280;
 const SECONDARY_ACTION_BUTTON_CLASS =
@@ -194,7 +195,10 @@ export default function ReservationsDrawerComponent({
   }
 
   const status = reservation?.status || null;
-  const reservationDateTime = getReservationDateTime(reservation);
+  const reservationDateTime = buildReservationDateTime(
+    reservation?.reservationDate,
+    reservation?.reservationTime,
+  );
   const isPastPending =
     status === "Pending" &&
     reservationDateTime instanceof Date &&
@@ -420,9 +424,7 @@ export default function ReservationsDrawerComponent({
   const canEdit =
     !isPastPending &&
     !["Canceled", "Finished", "Rejected", "NoShow"].includes(status);
-  const canMarkNoShow =
-    !isPastPending &&
-    !["AwaitingBankHold", "Waitlist", "Pending", "NoShow"].includes(status);
+  const canMarkNoShow = ["Confirmed", "Late", "Finished"].includes(status);
   const terminalActionCount = isPastPending
     ? 1
     : ["Canceled", "Rejected", "NoShow"].includes(status)
