@@ -829,6 +829,20 @@ function normalizeReservationDayToUTC(dateInput) {
 }
 
 const RESERVATION_STATUSES = ReservationModel.schema.path("status").enumValues;
+// Changements explicites uniquement. Les reports, validations carte et crons
+// déterminent leur propre statut dans leurs parcours dédiés.
+const MANUAL_STATUS_TRANSITIONS = {
+  AwaitingBankHold: ["Canceled", "Rejected"],
+  Waitlist: ["Confirmed", "Canceled", "Rejected"],
+  Pending: ["Confirmed", "Rejected", "Canceled", "Finished"],
+  Confirmed: ["Finished", "Canceled", "NoShow"],
+  Late: ["Confirmed", "Finished", "Canceled", "NoShow"],
+  Finished: ["NoShow"],
+  Expired: ["Canceled"],
+  Canceled: ["Confirmed"],
+  Rejected: ["Confirmed"],
+  NoShow: ["Confirmed"],
+};
 const BLOCKING_STATUSES = [
   "AwaitingBankHold",
   "Waitlist",
@@ -2713,6 +2727,15 @@ async function updateReservationDetailsInternal({
   if (existing.status === "AwaitingBankHold" || requestedStatus === "AwaitingBankHold") {
     throw conflict("Terminez ou annulez la validation carte avant de modifier cette réservation.");
   }
+  if (requestedStatus !== existing.status) {
+    throw createReservationRouteError(
+      409,
+      "Utilisez l’action de changement de statut pour cette réservation.",
+      "INVALID_STATUS_TRANSITION",
+    );
+  }
+  // Un statut inchangé ne doit pas réinitialiser les dates ou les rappels.
+  delete nextUpdateData.status;
   const existingDate = normalizeReservationDayToUTC(existing.reservationDate);
   if (!existingDate) {
     throw createReservationRouteError(
@@ -3201,17 +3224,17 @@ async function updateReservationDetailsInternal({
     const previousStatus = String(existing.status || "");
     const updatedStatus = String(updatedReservation.status || "");
 
-    if (previousStatus !== updatedStatus) {
-      if (updatedStatus === "Confirmed" && !updatedReservation.customer) {
-        await syncCustomerOnFirstReservationConfirmation(updatedReservation);
-      } else if (updatedReservation.customer) {
-        await onReservationStatusChanged(
-          updatedReservation.customer,
-          updatedReservation,
-          previousStatus,
-          updatedStatus,
-        );
-      }
+    const statusChanged = previousStatus !== updatedStatus;
+    if (statusChanged && updatedStatus === "Confirmed" && !updatedReservation.customer) {
+      await syncCustomerOnFirstReservationConfirmation(updatedReservation);
+    } else if (updatedReservation.customer && (statusChanged || touchesDateTime || touchesGuests)) {
+      await onReservationStatusChanged(
+        updatedReservation.customer,
+        updatedReservation,
+        previousStatus,
+        updatedStatus,
+        touchesDateTime,
+      );
     }
 
     await broadcastReservationUpdated(restaurantId, updatedReservation);
@@ -3308,6 +3331,24 @@ async function updateReservationStatusInternal({
       nextStatus,
       previousReservationSlot,
     };
+  }
+
+  if (!MANUAL_STATUS_TRANSITIONS[prevStatus]?.includes(nextStatus)) {
+    throw createReservationRouteError(
+      409,
+      "Cette action n’est pas possible avec le statut actuel de la réservation.",
+      "INVALID_STATUS_TRANSITION",
+    );
+  }
+  if (prevStatus === "Pending" && nextStatus === "Finished") {
+    const start = buildReservationDateTime(reservation.reservationDate, reservation.reservationTime);
+    if (!start || start.getTime() >= Date.now()) {
+      throw createReservationRouteError(
+        409,
+        "Une réservation en attente ne peut être clôturée qu’après son horaire.",
+        "INVALID_STATUS_TRANSITION",
+      );
+    }
   }
 
   const restaurant = await RestaurantModel.findById(restaurantId).lean();

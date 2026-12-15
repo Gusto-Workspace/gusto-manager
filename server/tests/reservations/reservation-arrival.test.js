@@ -293,7 +293,7 @@ test("a change of booking day clears the arrival, a normal edit preserves it", a
   assert.equal(reservation.arrivalRevision, 2);
 });
 
-test("write endpoints reject Active while both Late update paths keep their existing behavior", async (t) => {
+test("write endpoints reject Active and only /status accepts and normalizes Late", async (t) => {
   const { reservation, writes } = fixture(t);
   const editPath = `${basePath}/:reservationId`;
   const statusPath = `${editPath}/status`;
@@ -317,9 +317,10 @@ test("write endpoints reject Active while both Late update paths keep their exis
   assert.equal(normalized.body.noOp, true);
 
   const late = await request("put", editPath, { body: { status: "Late" } });
-  assert.equal(late.statusCode, 200);
-  assert.equal(late.body.reservation.status, "Late");
-  assert.equal(reservation.activatedAt.toISOString(), now.toISOString());
+  assert.equal(late.statusCode, 409);
+  assert.equal(late.body.code, "INVALID_STATUS_TRANSITION");
+  assert.equal(reservation.status, "Confirmed");
+  assert.equal(writes.length, 0);
 });
 
 test("the model rejects Active on new and hydrated documents", async (t) => {

@@ -1,5 +1,6 @@
 // services/customers.service.js
 const CustomerModel = require("../../models/customer.model");
+const ReservationModel = require("../../models/reservation.model");
 const { recomputeCustomerTagsForId } = require("./customer-tags.service");
 const {
   cleanNamePart,
@@ -56,10 +57,12 @@ async function upsertCustomerReservationHistory(
   customerId,
   reservation,
   statusOverride = null,
+  rescheduled = false,
 ) {
   if (!customerId || !reservation?._id) return;
 
-  const customer = await CustomerModel.findById(customerId)
+  const filter = { _id: customerId, restaurant_id: reservation.restaurant_id };
+  const customer = await CustomerModel.findOne(filter)
     .select("lastReservations")
     .lean();
 
@@ -70,6 +73,18 @@ async function upsertCustomerReservationHistory(
   const currentItems = Array.isArray(customer.lastReservations)
     ? customer.lastReservations
     : [];
+
+  // Un report vers le passé peut faire remonter la sixième réservation.
+  if (rescheduled && currentItems.length === 5 &&
+      currentItems.some(item => String(item.reservationId) === nextReservationId) &&
+      getReservationHistorySortValue(nextItem) < getReservationHistorySortValue(currentItems[4])) {
+    const replacement = await ReservationModel.findOne({
+      customer: customerId,
+      restaurant_id: reservation.restaurant_id,
+      _id: { $nin: currentItems.map(item => item.reservationId || item._id) },
+    }).sort({ reservationDate: -1, reservationTime: -1 }).lean();
+    if (replacement) currentItems.push(buildReservationHistoryItem(replacement));
+  }
 
   const lastReservations = currentItems
     .filter(
@@ -84,8 +99,8 @@ async function upsertCustomerReservationHistory(
     .slice(0, 5);
 
   await CustomerModel.updateOne(
-    { _id: customerId },
-    { $set: { lastReservations } },
+    filter,
+    { $set: { lastReservations, ...(rescheduled && { lastReservationAt: lastReservations[0].reservationDate }) } },
   );
 }
 
@@ -213,6 +228,7 @@ async function onReservationStatusChanged(
   reservation,
   prevStatus,
   nextStatus,
+  rescheduled = false,
 ) {
   if (!customerId) return;
 
@@ -238,8 +254,14 @@ async function onReservationStatusChanged(
 
   if (Object.keys(inc).length) update.$inc = inc;
 
-  await CustomerModel.updateOne({ _id: customerId }, update);
-  await upsertCustomerReservationHistory(customerId, reservation, nextStatus);
+  if (prevStatus !== nextStatus) {
+    await CustomerModel.updateOne({ _id: customerId }, update);
+  }
+  await upsertCustomerReservationHistory(customerId, reservation, nextStatus, rescheduled);
+  if (prevStatus === nextStatus) {
+    if (rescheduled) await recomputeCustomerTagsForId(customerId, now);
+    return;
+  }
 
   // sécurité: jamais négatif
   await CustomerModel.updateOne(

@@ -173,6 +173,10 @@ test("deletion uses the module owner/employee authorization and authentication m
     json() { denied = true; } }, () => assert.fail("Unauthenticated request passed"));
   assert.equal(denied, true);
   const permitted = { role: "employee", id: "employee-1", restaurantId: restaurant._id, options: { take_away: true } };
+  assert.equal((await endpoint("delete", "/:orderId", { user: permitted })).statusCode, 403);
+  const rights = restaurant.employees[0].restaurantProfiles[0].options;
+  t.after(() => { rights.take_away = false; });
+  rights.take_away = true;
   assert.equal((await endpoint("delete", "/:orderId", { user: permitted })).statusCode, 200);
 });
 

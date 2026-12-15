@@ -563,18 +563,11 @@ test("take-away notifications follow the same employee module rights", async () 
     options: { take_away: true },
   };
 
-  assert.equal(
-    await notificationsRouter.canAccessTakeAwayNotifications({
-      user: {
-        id: employeeId,
-        role: "employee",
-        restaurantId,
-        options: { take_away: true },
-      },
-      authorizedRestaurant: restaurant,
-    }),
-    true,
-  );
+  const session = {
+    user: { id: employeeId, role: "employee", restaurantId, options: { take_away: true } },
+    authorizedRestaurant: restaurant,
+  };
+  assert.equal(await notificationsRouter.canAccessTakeAwayNotifications(session), false);
   assert.equal(
     await notificationsRouter.canAccessTakeAwayNotifications({
       user: {
@@ -587,6 +580,8 @@ test("take-away notifications follow the same employee module rights", async () 
     }),
     false,
   );
+  restaurant.employees[0].restaurantProfiles[0].options.take_away = true;
+  assert.equal(await notificationsRouter.canAccessTakeAwayNotifications(session), true);
   assert.equal(
     await notificationsRouter.canAccessTakeAwayNotifications({
       user: { id: "owner-1", role: "owner" },
