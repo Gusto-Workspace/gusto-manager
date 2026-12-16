@@ -3,6 +3,7 @@ import axios from "axios";
 import { Check, ChevronDown, PackagePlus, Plus, Trash2 } from "lucide-react";
 
 import { GlobalContext } from "@/contexts/global.context";
+import { parseEuros } from "@/_assets/utils/menus.mjs";
 import TakeAwayHeaderComponent from "./header.take-away.component";
 import { EmptyState, FormField } from "./form.take-away.component";
 import {
@@ -46,6 +47,7 @@ export default function TakeAwayCatalogComponent({ webapp = false }) {
   const [message, setMessage] = useState("");
   const [importableItems, setImportableItems] = useState([]);
   const [pendingImportKey, setPendingImportKey] = useState("");
+  const [importPrices, setImportPrices] = useState({});
   const [expandedOptionIds, setExpandedOptionIds] = useState(() => new Set());
   const [customCategoryMode, setCustomCategoryMode] = useState("À emporter");
   const [customCategoryText, setCustomCategoryText] = useState("");
@@ -146,6 +148,27 @@ export default function TakeAwayCatalogComponent({ webapp = false }) {
   }
 
   async function importItem(item) {
+    let overrides;
+    if (item.requiresPositivePrice) {
+      try {
+        const positivePrice = (key) => {
+          const amount = parseEuros(importPrices[key] || "");
+          if (!(amount > 0)) throw new Error("Missing sale price");
+          return amount / 100;
+        };
+        overrides = item.options?.length
+          ? {
+              options: item.options.map((option, index) => ({
+                _id: option._id,
+                ...(option.price > 0 ? {} : { price: positivePrice(index) }),
+              })),
+            }
+          : { price: positivePrice("menu") };
+      } catch {
+        setMessage("Indiquez un prix de vente supérieur à zéro pour chaque prix manquant.");
+        return;
+      }
+    }
     setLoading(true);
     setMessage("");
     try {
@@ -157,6 +180,7 @@ export default function TakeAwayCatalogComponent({ webapp = false }) {
           sourceItemId: item.sourceItemId,
           sourceCategoryId: item.sourceCategoryId,
           sourceSubCategoryId: item.sourceSubCategoryId,
+          ...(overrides ? { overrides } : {}),
         },
       });
       restaurantContext.setRestaurantData(data.restaurant);
@@ -171,7 +195,8 @@ export default function TakeAwayCatalogComponent({ webapp = false }) {
       setMessage("");
     } catch (error) {
       console.error(error);
-      setMessage("Import impossible.");
+      const issue = error.response?.data?.error;
+      setMessage(issue?.code === "INVALID_MENU_SALE_PRICE" ? issue.message : "Import impossible.");
     } finally {
       setLoading(false);
     }
@@ -434,6 +459,7 @@ export default function TakeAwayCatalogComponent({ webapp = false }) {
                           disabled={loading || isImported}
                           onClick={() => {
                             setMessage("");
+                            setImportPrices({});
                             setPendingImportKey((current) =>
                               current === sourceKey ? "" : sourceKey,
                             );
@@ -455,9 +481,9 @@ export default function TakeAwayCatalogComponent({ webapp = false }) {
                             </span>
                             {item.options?.length ? (
                               <span className="mt-2 flex flex-wrap gap-1">
-                                {item.options.map((option) => (
+                                {item.options.map((option, index) => (
                                   <span
-                                    key={`${item.sourceItemId}-${option.name}`}
+                                    key={option._id || index}
                                     className="min-w-0 max-w-full break-words rounded-full bg-blue/10 px-2 py-0.5 text-[11px] font-semibold text-blue"
                                   >
                                     {option.name} · {toMoney(option.price)}
@@ -476,23 +502,50 @@ export default function TakeAwayCatalogComponent({ webapp = false }) {
                         </button>
 
                         {isSelected && !isImported ? (
-                          <div className="flex items-center justify-end gap-2 border-t border-darkBlue/10 px-3 py-2">
-                            <button
-                              type="button"
-                              disabled={loading}
-                              onClick={() => setPendingImportKey("")}
-                              className="inline-flex h-9 items-center justify-center rounded-lg border border-darkBlue/10 bg-white px-3 text-xs font-semibold text-darkBlue transition canHover:hover:bg-darkBlue/5 active:scale-[0.98]"
-                            >
-                              Annuler
-                            </button>
-                            <button
-                              type="button"
-                              disabled={loading}
-                              onClick={() => importItem(item)}
-                              className="inline-flex h-9 items-center justify-center rounded-lg bg-darkBlue px-3 text-xs font-semibold text-white transition canHover:hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
-                            >
-                              Confirmer l’import
-                            </button>
+                          <div className="grid gap-2 border-t border-darkBlue/10 px-3 py-2">
+                            {item.ignoresDishSupplements ? (
+                              <p className="text-xs text-darkBlue/70">
+                                Les suppléments des plats restent propres au menu et ne sont pas importés.
+                              </p>
+                            ) : null}
+                            {item.requiresPositivePrice
+                              ? (item.options?.length
+                                  ? item.options.map((option, index) => ({ ...option, key: index }))
+                                  : [{ key: "menu", price: item.price }])
+                                  .filter(({ price }) => !(price > 0))
+                                  .map(({ name, key }) => (
+                                    <label key={key} className="grid gap-1 text-xs font-semibold">
+                                      {name ? `Prix de vente (€) — ${name}` : "Prix de vente (€)"}
+                                      <input
+                                        className={fieldClass(false)}
+                                        inputMode="decimal"
+                                        value={importPrices[key] || ""}
+                                        onChange={(event) => {
+                                          const { value } = event.target;
+                                          setImportPrices((prices) => ({ ...prices, [key]: value }));
+                                        }}
+                                      />
+                                    </label>
+                                  ))
+                              : null}
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={loading}
+                                onClick={() => setPendingImportKey("")}
+                                className="inline-flex h-9 items-center justify-center rounded-lg border border-darkBlue/10 bg-white px-3 text-xs font-semibold text-darkBlue transition canHover:hover:bg-darkBlue/5 active:scale-[0.98]"
+                              >
+                                Annuler
+                              </button>
+                              <button
+                                type="button"
+                                disabled={loading}
+                                onClick={() => importItem(item)}
+                                className="inline-flex h-9 items-center justify-center rounded-lg bg-darkBlue px-3 text-xs font-semibold text-white transition canHover:hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
+                              >
+                                Confirmer l’import
+                              </button>
+                            </div>
                           </div>
                         ) : null}
                       </div>

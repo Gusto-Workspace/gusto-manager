@@ -476,6 +476,7 @@ const takeAwayCatalogItemSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    sourceMenuVersion: { type: Number, enum: [2] },
     sourceSnapshot: {
       name: { type: String, default: "" },
       description: { type: String, default: "" },
@@ -769,6 +770,7 @@ const restaurantSchema = new mongoose.Schema({
   news: { type: [newsSchema], default: [] },
   newsManualOrder: Boolean,
   menus: [{ type: mongoose.Schema.Types.ObjectId, ref: "Menu" }],
+  menuOrderRevision: { type: Number, default: 0 },
   giftCards: { type: [giftCardSchema], default: [] },
   purchasesGiftCards: { type: [giftCardPurchaseSchema], default: [] },
   giftCardSettings: { type: giftCardSettingsSchema, default: () => ({}) },

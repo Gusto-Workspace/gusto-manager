@@ -33,6 +33,14 @@
   "buttons": {
     "logout": "Log Out"
   },
+  "deleteConfirmation": {
+    "close": "Close",
+    "cancel": "Cancel",
+    "confirm": "Delete",
+    "pending": "Deleting…",
+    "warning": "This action cannot be undone.",
+    "subcategoryTitle": "Delete the subcategory"
+  },
   "printMenu": {
     "action": "Print the menu",
     "invalidWebsite": "No valid website is associated with this restaurant."

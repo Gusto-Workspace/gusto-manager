@@ -2,7 +2,6 @@ import { useContext } from "react";
 import Head from "next/head";
 
 // I18N
-import { i18n } from "next-i18next";
 import { serverSideTranslations } from "next-i18next/serverSideTranslations";
 
 // CONTEXT
@@ -11,59 +10,30 @@ import { GlobalContext } from "@/contexts/global.context";
 // COMPONENTS
 import NavComponent from "@/components/_shared/nav/nav.component";
 import SettingsComponent from "@/components/_shared/settings/settings.component";
-import ListMenusComponent from "@/components/dashboard/menus/list.menus.component";
 import NoAvailableComponent from "@/components/_shared/options/no-available.options.component";
+import MenuList from "@/components/dashboard/menus/menu-list";
 
-export default function MenusPage(props) {
+export default function MenusPage() {
   const { restaurantContext } = useContext(GlobalContext);
-
-  let title;
-  let description;
-
-  switch (i18n.language) {
-    case "en":
-      title = "Gusto Manager";
-      description = "";
-      break;
-    default:
-      title = "Gusto Manager";
-      description = "";
-  }
 
   if (!restaurantContext.isAuth) return null;
 
   const restaurant = restaurantContext.restaurantData;
+  const { menuList } = restaurantContext;
   const restaurantOptions = restaurant?.options || {};
   const hasMenusModule = !!restaurantOptions.menus;
-
-  const user = restaurantContext.userConnected;
-  const isEmployee = user?.role === "employee";
-
-  let employeeHasMenusAccess = true;
-
-  if (isEmployee && restaurant) {
-    const employeeInRestaurant = restaurant.employees?.find(
-      (emp) => String(emp._id) === String(user.id),
-    );
-
-    const profile = employeeInRestaurant?.restaurantProfiles?.find(
-      (p) => String(p.restaurant) === String(restaurant._id),
-    );
-
-    employeeHasMenusAccess = profile?.options?.menus === true;
-  }
 
   return (
     <>
       <Head>
-        <title>{title}</title>
+        <title>Gusto Manager</title>
       </Head>
 
       <div>
         <div className="flex">
           <NavComponent />
 
-          <div className="tablet:ml-[88px] bg-lightGrey text-darkBlue flex-1 px-2 p-6 mobile:p-6 mobile:px-6 flex flex-col gap-6 min-h-screen">
+          <div className="tablet:ml-[88px] bg-lightGrey text-darkBlue flex-1 min-w-0 px-2 p-6 mobile:p-6 mobile:px-6 flex flex-col gap-6 min-h-screen">
             <SettingsComponent
               dataLoading={restaurantContext.dataLoading}
               setDataLoading={restaurantContext.setDataLoading}
@@ -72,19 +42,19 @@ export default function MenusPage(props) {
               restaurantData={restaurantContext.restaurantData}
             />
 
-            {!hasMenusModule ? (
+            {restaurantContext.dataLoading || menuList.loading ? (
+              <NoAvailableComponent dataLoading />
+            ) : !hasMenusModule ? (
               <NoAvailableComponent
                 dataLoading={restaurantContext.dataLoading}
                 emptyText="Vous n'avez pas souscrit à cette option"
               />
-            ) : !employeeHasMenusAccess ? (
+            ) : !menuList.enabled ? (
               <NoAvailableComponent
                 dataLoading={restaurantContext.dataLoading}
               />
             ) : (
-              <ListMenusComponent
-                menus={restaurantContext?.restaurantData?.menus}
-              />
+              <MenuList key={restaurant._id} restaurant={restaurant} menuList={menuList} />
             )}
           </div>
         </div>

@@ -26,11 +26,13 @@ function auditSupportRequest(req, res, user) {
   });
 }
 
-async function authenticateToken(req, res, next) {
+const defaultDenial = (res, code, message) => res.status(403).json({ message });
+
+async function authenticateToken(req, res, next, deny = defaultDenial) {
   const token = req.headers["authorization"]?.split(" ")[1];
 
   if (!token) {
-    return res.status(403).json({ message: "Token not provided" });
+    return deny(res, "AUTH_REQUIRED", "Token not provided");
   }
 
   try {
@@ -39,14 +41,15 @@ async function authenticateToken(req, res, next) {
     const sessionIsValid = await isAccountSessionValid(user);
 
     if (!sessionIsValid) {
-      return res.status(403).json({ message: "Session revoked" });
+      return deny(res, "INVALID_SESSION", "Session revoked");
     }
 
     req.user = user;
     return next();
   } catch {
-    return res.status(403).json({ message: "Invalid or expired token" });
+    return deny(res, "INVALID_SESSION", "Invalid or expired token");
   }
 }
 
 module.exports = authenticateToken;
+module.exports.withDenial = (deny) => (req, res, next) => authenticateToken(req, res, next, deny);

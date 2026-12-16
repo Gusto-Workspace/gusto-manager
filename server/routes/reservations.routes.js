@@ -2112,7 +2112,6 @@ function assertReservationManageToken(req, reservationId) {
 async function fetchRestaurantFull(restaurantId) {
   const restaurant = await RestaurantModel.findById(restaurantId)
     .populate("owner_id", "firstname")
-    .populate("menus")
     .populate("employees")
     .lean();
 

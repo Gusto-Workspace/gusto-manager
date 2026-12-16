@@ -1,4 +1,5 @@
 import { useState, useContext, useId, useEffect } from "react";
+import CatalogDeleteDialog from "../_shared/catalog-delete-dialog.dashboard.component";
 import { useRouter } from "next/router";
 
 // I18N
@@ -485,45 +486,18 @@ export default function ListDrinksComponent(props) {
       </div>
 
       {isDeleteModalOpen && (
-        <div className="fixed inset-0 flex items-center justify-center z-[100]">
-          <div
-            onClick={closeDeleteModal}
-            className="fixed inset-0 bg-black bg-opacity-20"
-          />
-          <div className="bg-white p-6 rounded-lg shadow-lg mx-6 w-[400px] z-10">
-            <h2 className="text-xl font-semibold mb-6 text-center">
-              {t("buttons.deleteDish")}
-            </h2>
-
-            <p className="mb-6 text-center">
-              {t("buttons.confirmDelete", {
-                drinkName: selectedDrink?.name,
-              })}
-            </p>
-
-            <div className="flex gap-4 justify-center">
-              <button
-                className="px-4 py-2 rounded-lg bg-blue text-white"
-                onClick={handleDeleteConfirm}
-                disabled={isLoading}
-              >
-                {isLoading ? t("buttons.loading") : t("buttons.yes")}
-              </button>
-
-              <button
-                className="px-4 py-2 rounded-lg bg-red text-white"
-                onClick={closeDeleteModal}
-                disabled={isLoading}
-              >
-                {t("buttons.no")}
-              </button>
-            </div>
-          </div>
-        </div>
+        <CatalogDeleteDialog
+          title={t("buttons.deleteDish")}
+          name={selectedDrink?.name}
+          onCancel={closeDeleteModal}
+          onConfirm={handleDeleteConfirm}
+          pending={isLoading}
+        />
       )}
 
       {isModalOpen && (
         <AddModaleDrinksComponent
+          isSubCategory
           setIsModalOpen={setIsModalOpen}
           setEditingCategory={setEditingCategory}
           setIsDeleting={setIsDeleting}

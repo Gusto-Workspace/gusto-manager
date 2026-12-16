@@ -37,6 +37,7 @@ const {
   deleteRestaurantOrder,
 } = require("../services/take-away/take-away.service");
 const { restaurantOrderVisibilityFilter } = require("../services/take-away/take-away-visibility.service");
+const { catalogueMenuSources, updateMenuCatalogueItem } = require("../services/take-away/menu-import.service");
 const { broadcastToRestaurant } = require("../services/shared/sse-bus.service");
 const { processTakeAwayStripeEvent } = require("../services/take-away/take-away-stripe-events.service");
 const {
@@ -45,8 +46,8 @@ const {
   remainingQuantity,
 } = require("../services/take-away/take-away-adjustments.service");
 
-async function loadAuthorizedRestaurant(req, res) {
-  const restaurant = await loadRestaurantForTakeAway(req.params.restaurantId);
+async function loadAuthorizedRestaurant(req, res, session) {
+  const restaurant = await loadRestaurantForTakeAway(req.params.restaurantId, session);
   if (!restaurant) {
     res.status(404).json({ message: "Restaurant not found" });
     return null;
@@ -117,7 +118,7 @@ function serializePublicCatalog(restaurant) {
 }
 
 async function loadPublicRestaurant(restaurantId) {
-  return RestaurantModel.findById(restaurantId).populate("menus");
+  return RestaurantModel.findById(restaurantId);
 }
 
 function handleError(res, error) {
@@ -127,6 +128,9 @@ function handleError(res, error) {
   }
   return res.status(status).json({
     message: error?.message || "Internal server error",
+    ...(status < 500 && error?.code === "INVALID_MENU_SALE_PRICE" && {
+      error: { code: error.code, message: error.message },
+    }),
   });
 }
 
@@ -846,7 +850,7 @@ router.get(
       const restaurant = await loadAuthorizedRestaurant(req, res);
       if (!restaurant) return;
       return res.status(200).json({
-        items: listImportableSourceItems(restaurant),
+        items: listImportableSourceItems(restaurant, await catalogueMenuSources(restaurant)),
       });
     } catch (error) {
       return handleError(res, error);
@@ -862,15 +866,21 @@ router.post(
       const restaurant = await loadAuthorizedRestaurant(req, res);
       if (!restaurant) return;
 
-      const imported = upsertCatalogItemFromSource({
-        restaurant,
-        sourceType: req.body?.sourceType,
-        sourceItemId: req.body?.sourceItemId,
-        sourceCategoryId: req.body?.sourceCategoryId,
-        sourceSubCategoryId: req.body?.sourceSubCategoryId,
-        overrides: req.body?.overrides || {},
-      });
-      await restaurant.save();
+      const { sourceType, sourceItemId, sourceCategoryId, sourceSubCategoryId } = req.body || {};
+      const overrides = req.body?.overrides || {};
+      const save = async (sourceRestaurant, menuSources, session) => {
+        const item = upsertCatalogItemFromSource({
+          restaurant: sourceRestaurant, sourceType, sourceItemId, sourceCategoryId, sourceSubCategoryId, overrides, menuSources,
+        });
+        await sourceRestaurant.save(session ? { session } : undefined);
+        return item;
+      };
+      const imported = sourceType === "menu" ? await RestaurantModel.db.transaction(async (session) => {
+        const current = await loadAuthorizedRestaurant(req, res, session);
+        if (!current) return null;
+        return save(current, await catalogueMenuSources(current, { sourceItemId, session }), session);
+      }) : await save(restaurant);
+      if (!imported) return;
 
       const updatedRestaurant = await loadRestaurantForTakeAway(restaurant._id);
       return res.status(201).json({
@@ -915,15 +925,15 @@ router.patch(
         return res.status(404).json({ message: "Catalog item not found" });
       }
 
-      Object.assign(
-        item,
-        normalizeCatalogItemInput({ ...item.toObject(), ...req.body }),
-      );
+      const input = { ...item.toObject(), ...req.body };
+      const normalized = normalizeCatalogItemInput(item.sourceMenuVersion === 2 ? { ...input, options: [] } : input);
+      Object.assign(item, updateMenuCatalogueItem(item, input, normalized));
       if (item.sourceDeleted === true && req.body?.active === true) {
         item.sourceType = "custom";
         item.sourceCategoryId = null;
         item.sourceSubCategoryId = null;
         item.sourceItemId = null;
+        item.sourceMenuVersion = undefined;
         item.sourceDeleted = false;
         item.syncedWithSource = false;
       }

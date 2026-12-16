@@ -1,8 +1,26 @@
 // I18N
 import { useTranslation } from "next-i18next";
+import CatalogDeleteDialog from "../_shared/catalog-delete-dialog.dashboard.component";
 
 export default function AddModaleDrinksComponent(props) {
-  const { t } = useTranslation("drinks");
+  const { t } = useTranslation(["drinks", "common"]);
+
+  function close() {
+    props.setIsModalOpen(false);
+    props.setEditingCategory(null);
+    props.setIsDeleting(false);
+    props.reset();
+  }
+
+  if (props.isDeleting) {
+    return <CatalogDeleteDialog
+      title={props.isSubCategory ? t("common:deleteConfirmation.subcategoryTitle") : t("buttons.deleteCategory")}
+      name={props.editingCategory?.name}
+      pending={props.isSubmitting}
+      onCancel={close}
+      onConfirm={() => props.onSubmit({})}
+    />;
+  }
 
   return (
     <div className="fixed inset-0 flex items-center justify-center z-[100]">
@@ -20,11 +38,7 @@ export default function AddModaleDrinksComponent(props) {
 
       <div className="bg-white p-6 rounded-lg shadow-lg mx-6 w-[400px] z-10">
         <h2 className="text-xl font-semibold mb-6 text-center">
-          {props.isDeleting
-            ? t("buttons.deleteCategory")
-            : props.editingCategory
-              ? t("buttons.editCategory")
-              : t("buttons.addCategory")}
+          {t(props.editingCategory ? "buttons.editCategory" : "buttons.addCategory")}
         </h2>
 
         <form
@@ -40,11 +54,11 @@ export default function AddModaleDrinksComponent(props) {
               type="text"
               placeholder="-"
               defaultValue={props.editingCategory?.name || ""}
-              disabled={props.isDeleting || props.isSubmitting}
-              {...props.register("name", { required: !props.isDeleting })}
+              disabled={props.isSubmitting}
+              {...props.register("name", { required: true })}
               className={`w-full rounded-lg border p-2 text-base ${
                 props.errors.name ? "border-red" : ""
-              } ${props.isDeleting || props.isSubmitting ? "opacity-50 cursor-not-allowed" : ""}`}
+              } ${props.isSubmitting ? "opacity-50 cursor-not-allowed" : ""}`}
             />
 
             <label className="block font-semibold">
@@ -56,9 +70,9 @@ export default function AddModaleDrinksComponent(props) {
 
             <textarea
               placeholder="-"
-              className={`h-[150px] w-full rounded-lg border p-2 text-base resize-none ${props.isDeleting || props.isSubmitting ? "opacity-50 cursor-not-allowed" : ""}`}
+              className={`h-[150px] w-full rounded-lg border p-2 text-base resize-none ${props.isSubmitting ? "opacity-50 cursor-not-allowed" : ""}`}
               {...props.register("description", { required: false })}
-              disabled={props.isDeleting || props.isSubmitting}
+              disabled={props.isSubmitting}
             />
           </div>
 
@@ -68,11 +82,7 @@ export default function AddModaleDrinksComponent(props) {
               className="px-4 py-2 rounded-lg bg-blue text-white flex items-center gap-2"
               disabled={props.isSubmitting}
             >
-              {props.isSubmitting
-                ? t("buttons.loading")
-                : props.isDeleting
-                  ? t("buttons.confirm")
-                  : t("buttons.save")}
+              {t(props.isSubmitting ? "buttons.loading" : "buttons.save")}
             </button>
 
             <button

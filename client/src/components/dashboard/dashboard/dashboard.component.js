@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 // DATA
 import { dashboardData } from "@/_assets/data/dashboard.data";
@@ -30,6 +30,13 @@ export default function DashboardComponent(props) {
   const hasStripeTransactions = hasGiftCardModule || hasTakeAwayModule;
   const restaurantId = props.restaurantData?._id;
   const activeModules = activeFinancialModules(props.restaurantData?.options);
+  const menus = props.menuList.list?.menus;
+  const menuCounts = useMemo(() => {
+    if (!menus) return undefined;
+    const visibility = new Map(menus.map(({ id, visible }) => [id, visible]));
+    const visible = [...visibility.values()].filter(Boolean).length;
+    return { total: visibility.size, visible, hidden: visibility.size - visible };
+  }, [menus]);
 
   //  ---- States pour les VISITES ----
   const [monthlyVisits, setMonthlyVisits] = useState([]);
@@ -360,11 +367,11 @@ export default function DashboardComponent(props) {
     <section className="flex flex-col gap-2 midTablet:gap-4">
       <div className="grid grid-cols-1 tablet:grid-cols-2 desktop:grid-cols-3 ultraWild:grid-cols-3 gap-2 midTablet:gap-4 z-[5]">
         {mainDashboardCards.map(
-          ({ title, IconComponent, getCounts, emptyLabel, noDonut }) => {
-            const { visible, hidden, total } = getCounts(
-              props.restaurantData,
-              props.reservationsList,
-            );
+          ({ title, optionKey, IconComponent, getCounts, emptyLabel, noDonut }) => {
+            const counts = optionKey === "menus"
+              ? menuCounts
+              : getCounts(props.restaurantData, props.reservationsList);
+            const { visible, hidden, total } = counts || {};
 
             // Si la carte ne doit pas afficher de donut, on prépare un chart vide
             let chartData = [];
@@ -372,7 +379,7 @@ export default function DashboardComponent(props) {
             if (noDonut) {
               ChartComp = EmptyChartComponent;
               chartData = [];
-            } else {
+            } else if (counts) {
               chartData =
                 total > 0
                   ? [
@@ -390,7 +397,7 @@ export default function DashboardComponent(props) {
               <DataCardCompnent
                 key={title}
                 title={title}
-                count={total}
+                count={total ?? "—"}
                 data={chartData}
                 IconComponent={IconComponent}
                 ChartComponent={ChartComp}

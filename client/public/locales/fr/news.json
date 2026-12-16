@@ -22,7 +22,7 @@
   "buttons": {
     "add": "Ajouter",
     "edit": "Modifier",
-    "deleteNews": "Suppression d'une actualité",
+    "deleteNews": "Supprimer l’actualité",
     "confirmDelete": "Confirmer la suppression ?",
     "save": "Enregister",
     "confirm": "Confirmer",

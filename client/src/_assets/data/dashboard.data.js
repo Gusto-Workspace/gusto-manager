@@ -25,13 +25,6 @@ export const dashboardData = [
     optionKey: "menus",
     IconComponent: MenuSvg,
     emptyLabel: "labels.emptyMenu",
-    getCounts: (restaurantData) => {
-      const total = restaurantData?.menus?.length || 0;
-      const visible =
-        restaurantData?.menus?.filter((menu) => menu.visible).length || 0;
-      const hidden = total - visible;
-      return { visible, hidden, total, emptyLabel: "labels.emptyMenu" };
-    },
   },
   {
     title: "labels.totalDishes",

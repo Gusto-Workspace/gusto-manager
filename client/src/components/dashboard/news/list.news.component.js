@@ -1,4 +1,5 @@
 import { useState, useContext, useEffect, useRef } from "react";
+import CatalogDeleteDialog from "../_shared/catalog-delete-dialog.dashboard.component";
 import { useRouter } from "next/router";
 import Image from "next/image";
 
@@ -133,10 +134,6 @@ export default function ListNewsComponent(props) {
 
   const cardCls =
     "rounded-2xl border border-darkBlue/10 bg-white/50 px-4 py-3 tablet:px-5 tablet:py-4 shadow-[0_18px_45px_rgba(19,30,54,0.06)] hover:shadow-[0_22px_55px_rgba(19,30,54,0.10)] transition-shadow flex flex-col gap-3";
-  const btnPrimary =
-    "inline-flex min-w-[120px] items-center justify-center rounded-xl bg-blue text-white text-sm font-medium px-4 py-2.5 shadow-sm hover:bg-blue/90 transition disabled:opacity-60 disabled:cursor-not-allowed";
-  const btnSecondary =
-    "inline-flex min-w-[120px] items-center justify-center rounded-xl border border-red bg-red text-white text-sm font-medium px-4 py-2.5 shadow-sm hover:bg-red/90 transition disabled:opacity-60 disabled:cursor-not-allowed";
   const iconPill =
     "inline-flex items-center justify-center h-8 w-8 rounded-full border transition-colors";
   const actionLabelCls = "text-[11px] text-darkBlue/70";
@@ -256,7 +253,7 @@ export default function ListNewsComponent(props) {
               <SortableArticle key={data._id} item={data} className={cardCls}>
                 {/* Header carte : titre + badge + séparateur */}
                 <div className="flex flex-col items-center gap-2">
-                  <h2 className="text-base tablet:text-lg font-semibold text-darkBlue text-center text-balance min-h-[40px] flex items-center justify-center px-9">
+                  <h2 className="text-base tablet:text-lg font-medium text-darkBlue text-center text-balance min-h-[40px] flex items-center justify-center px-9">
                     {data.title}
                   </h2>
 
@@ -390,41 +387,13 @@ export default function ListNewsComponent(props) {
 
       {/* Modal suppression */}
       {isDeleteModalOpen && (
-        <div className="fixed inset-0 z-[260] flex items-center justify-center">
-          <div
-            onClick={!isDeleting ? closeDeleteModal : undefined}
-            className="fixed inset-0 bg-black/30"
-          />
-          <div className="relative z-10 w-[90%] max-w-[420px] rounded-2xl border border-darkBlue/10 bg-white px-5 py-5 shadow-[0_18px_45px_rgba(19,30,54,0.25)] flex flex-col gap-4">
-            <h2 className="text-lg font-semibold text-darkBlue text-center">
-              {t("buttons.deleteNews")}
-            </h2>
-
-            <p className="text-sm text-darkBlue/80 text-center">
-              {t("buttons.confirmDelete", {
-                newsTitle: selectedNews?.title,
-              })}
-            </p>
-
-            <div className="flex gap-3 justify-center pt-1">
-              <button
-                className={btnPrimary}
-                onClick={handleDeleteConfirm}
-                disabled={isDeleting}
-              >
-                {isDeleting ? t("buttons.loading") : t("buttons.yes")}
-              </button>
-
-              <button
-                className={btnSecondary}
-                onClick={closeDeleteModal}
-                disabled={isDeleting}
-              >
-                {t("buttons.no")}
-              </button>
-            </div>
-          </div>
-        </div>
+        <CatalogDeleteDialog
+          title={t("buttons.deleteNews")}
+          name={selectedNews?.title}
+          onCancel={closeDeleteModal}
+          onConfirm={handleDeleteConfirm}
+          pending={isDeleting}
+        />
       )}
     </section>
   );

@@ -110,6 +110,7 @@ test("the actual restaurant context filters SSE and HTTP, deduplicates successes
   let release;
   const Context = load("contexts/restaurant.context.js", {
     "./use-account-profile": () => ({ accountProfile: null, accountProfileError: false }),
+    "./use-menu-list": () => ({ enabled: false }),
     react: h.react,
     "next/router": { useRouter: () => ({ pathname: "/dashboard/take-away", query: {} }) },
     axios: { get: async () => { if (release) await new Promise((resolve) => { release.resolve = resolve; }); return { data: { orders: response, pagination: { hasMore: false, nextCursor: null } } }; } },

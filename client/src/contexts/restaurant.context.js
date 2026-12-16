@@ -10,6 +10,7 @@ import { createAuthenticatedEventSource } from "@/_assets/utils/authenticated-ev
 import { mergeReservationArrival } from "@/_assets/utils/reservation-arrival";
 import { isTakeAwayOrderVisible } from "@/_assets/utils/take-away-visibility";
 import useAccountProfile from "./use-account-profile";
+import useMenuList from "./use-menu-list";
 
 const EMPTY_UNREAD_BY_MODULE = {
   reservations: 0,
@@ -165,6 +166,8 @@ export default function RestaurantContext() {
   const [closeEditing, setCloseEditing] = useState(false);
   const [isAuth, setIsAuth] = useState(false);
   const accountProfileState = useAccountProfile(isAuth ? userConnected : null);
+  const loadMenus = ["/dashboard", "/dashboard/dishes", "/dashboard/menus", "/dashboard/menus/add"].includes(router.pathname);
+  const menuList = useMenuList(restaurantData, isAuth ? userConnected : null, loadMenus);
 
   const [unreadCounts, setUnreadCounts] = useState({
     total: 0,
@@ -2576,6 +2579,7 @@ export default function RestaurantContext() {
 
   return {
     restaurantData,
+    menuList,
     planningRevision,
     planningStateRevision,
     callSenseEvents,

@@ -554,7 +554,6 @@ function findActiveLeaveRequestConflict(
 async function buildDecoratedRestaurant(restaurantId) {
   const restaurant = await RestaurantModel.findById(restaurantId)
     .populate("owner_id", "firstname")
-    .populate("menus")
     .populate("employees", activationFields);
 
   if (!restaurant) return null;
@@ -3982,8 +3981,7 @@ router.get("/employees/me", authenticateToken, async (req, res) => {
     if (restaurantIdFromToken && tokenRestaurantIsCurrent) {
       await refreshGiftCardLifecycle(restaurantIdFromToken);
       restaurant = await RestaurantModel.findById(restaurantIdFromToken)
-        .populate("owner_id", "firstname")
-        .populate("menus");
+        .populate("owner_id", "firstname");
 
       currentProfile = findRestaurantProfile(emp, restaurantIdFromToken);
     }
@@ -3993,8 +3991,7 @@ router.get("/employees/me", authenticateToken, async (req, res) => {
       const firstId = restaurants[0]._id;
       await refreshGiftCardLifecycle(firstId);
       restaurant = await RestaurantModel.findById(firstId)
-        .populate("owner_id", "firstname")
-        .populate("menus");
+        .populate("owner_id", "firstname");
 
       currentProfile = findRestaurantProfile(emp, firstId);
     }

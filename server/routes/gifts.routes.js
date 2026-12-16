@@ -91,8 +91,7 @@ function sanitizeGiftCardVisualInput(input = {}) {
 async function findRestaurantWithPopulates(restaurantId) {
   return RestaurantModel.findById(restaurantId)
     .populate("owner_id", "firstname")
-    .populate("employees")
-    .populate("menus");
+    .populate("employees");
 }
 
 // ADD RESTAURANT GIFT CARDS
@@ -137,8 +136,7 @@ router.post("/restaurants/:id/gifts", async (req, res) => {
 
     const updatedRestaurant = await RestaurantModel.findById(restaurantId)
       .populate("owner_id", "firstname")
-      .populate("employees")
-      .populate("menus");
+      .populate("employees");
 
     res.status(200).json({ restaurant: updatedRestaurant });
   } catch (error) {
@@ -171,8 +169,7 @@ router.put(
 
       const updatedRestaurant = await RestaurantModel.findById(restaurantId)
         .populate("owner_id", "firstname")
-        .populate("employees")
-        .populate("menus");
+        .populate("employees");
 
       return res.status(200).json({ restaurant: updatedRestaurant });
     } catch (error) {
@@ -465,8 +462,7 @@ router.put("/restaurants/:id/gifts/:giftId", async (req, res) => {
 
     const updatedRestaurant = await RestaurantModel.findById(restaurantId)
       .populate("owner_id", "firstname")
-      .populate("employees")
-      .populate("menus");
+      .populate("employees");
 
     res.status(200).json({ restaurant: updatedRestaurant });
   } catch (error) {
@@ -487,8 +483,7 @@ router.delete("/restaurants/:id/gifts/:giftId", async (req, res) => {
       { new: true },
     )
       .populate("owner_id", "firstname")
-      .populate("employees")
-      .populate("menus");
+      .populate("employees");
 
     if (!restaurant) {
       return res
@@ -529,8 +524,7 @@ router.put(
         { new: true },
       )
         .populate("owner_id", "firstname")
-        .populate("employees")
-        .populate("menus");
+        .populate("employees");
 
       if (!restaurant) {
         return res
@@ -570,8 +564,7 @@ router.put(
         { new: true },
       )
         .populate("owner_id", "firstname")
-        .populate("employees")
-        .populate("menus");
+        .populate("employees");
 
       if (!restaurant) {
         return res
@@ -609,8 +602,7 @@ router.delete(
         { new: true },
       )
         .populate("owner_id", "firstname")
-        .populate("employees")
-        .populate("menus");
+        .populate("employees");
 
       if (!restaurant) {
         return res
@@ -638,8 +630,7 @@ router.put(
     try {
       const restaurant = await RestaurantModel.findById(restaurantId)
         .populate("owner_id", "firstname")
-        .populate("employees")
-        .populate("menus");
+        .populate("employees");
 
       if (!restaurant) {
         return res.status(404).json({ message: "Restaurant not found." });

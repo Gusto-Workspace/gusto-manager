@@ -55,22 +55,23 @@ function authorizeRestaurantAccess({
   requiredOption = null,
   requiredOptionsAny = null,
   ownerOnly = false,
+  deny = (res, status, code, message) => res.status(status).json({ message }),
 } = {}) {
   return async function authorizeRestaurantAccessMiddleware(req, res, next) {
     try {
       const restaurantId = req.params?.[paramName];
       if (!isObjectIdOrHexString(restaurantId)) {
-        return res.status(400).json({ message: "Invalid restaurant" });
+        return deny(res, 400, "INVALID_RESTAURANT_ID", "Invalid restaurant");
       }
       if (req.user?.role !== "owner" && (ownerOnly || req.user?.role !== "employee")) {
-        return res.status(403).json({ message: "Forbidden" });
+        return deny(res, 403, "ACCESS_DENIED", "Forbidden");
       }
       const restaurant = await RestaurantModel.findById(restaurantId)
-        .select("_id owner_id employees options.take_away options.customers")
+        .select("_id owner_id employees options.take_away options.customers options.menus")
         .populate("employees", "restaurantProfiles");
 
       if (!restaurant) {
-        return res.status(404).json({ message: "Restaurant not found" });
+        return deny(res, 404, "RESTAURANT_NOT_FOUND", "Restaurant not found");
       }
 
       const authorized = await userCanAccessRestaurant(req.user, restaurant, {
@@ -79,14 +80,14 @@ function authorizeRestaurantAccess({
         ownerOnly,
       });
       if (!authorized) {
-        return res.status(403).json({ message: "Forbidden" });
+        return deny(res, 403, "ACCESS_DENIED", "Forbidden");
       }
 
       req.authorizedRestaurant = restaurant;
       return next();
     } catch (error) {
       console.error("Restaurant authorization error:", error?.message || error);
-      return res.status(500).json({ message: "Internal server error" });
+      return deny(res, 500, "ACCESS_CHECK_FAILED", "Internal server error");
     }
   };
 }
