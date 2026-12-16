@@ -9,14 +9,17 @@ const { isolatedTarget, atlasTestTarget, atlasProdTarget, applyMigration, rollba
 
 const { EJSON } = BSON;
 const atlasOptions = ["atlas-test", "atlas-prod", "confirm-replica-set"];
-const flags = ["writers-paused", "atlas-test", "atlas-prod", "merge-identical-fixed-labels"];
+const flags = ["writers-paused", "allow-live-writes", "atlas-test", "atlas-prod", "merge-identical-fixed-labels"];
 const modes = {
   simulate: {
     required: ["menus", "restaurants", "links", "out"],
     optional: ["decisions", "candidate", "merge-identical-fixed-labels", "remove-orphans"],
   },
   validate: { required: ["menus"], optional: ["plan"] },
-  apply: { required: ["plan", "confirm-db", "approve", "backup", "writers-paused"], optional: atlasOptions },
+  apply: {
+    required: ["plan", "confirm-db", "approve", "backup"],
+    optional: [...atlasOptions, "writers-paused", "allow-live-writes"],
+  },
   rollback: { required: ["confirm-db", "approve", "backup", "writers-paused"], optional: atlasOptions },
 };
 
@@ -105,7 +108,9 @@ async function run(mode, values) {
   const client = new MongoClient(target.uri, { serverSelectionTimeoutMS: 5000, readPreference: "primary" });
   try {
     const options = { client, target, approval: values.approve, backupPath, writersPaused: values["writers-paused"] };
-    const result = mode === "apply" ? await applyMigration({ ...options, plan }) : await rollbackMigration(options);
+    const result = mode === "apply"
+      ? await applyMigration({ ...options, plan, allowLiveWrites: values["allow-live-writes"] })
+      : await rollbackMigration(options);
     console.log(JSON.stringify(result));
   } finally {
     await client.close();
@@ -123,6 +128,9 @@ async function main() {
   if (new Set(tokens.map((token) => token.name)).size !== tokens.length) throw new Error("A command option was provided more than once.");
   for (const key of required) {
     if (!values[key]) throw new Error(`Missing --${key} for ${mode}.`);
+  }
+  if (mode === "apply" && Boolean(values["writers-paused"]) === Boolean(values["allow-live-writes"])) {
+    throw new Error("Specify exactly one of --writers-paused or --allow-live-writes.");
   }
   return run(mode, values);
 }

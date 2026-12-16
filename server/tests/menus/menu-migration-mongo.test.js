@@ -144,10 +144,12 @@ test("real MongoDB isolated migration only replaces menus, rolls back failures a
         removeOrphans: [{ menuId: String(orphan._id), sha256: digest(storedOrphan) }],
       });
       assert.deepEqual(errors, []);
-      const migrate = (backupPath) => applyMigration({
-        client, target, plan: removalPlan, approval: digest(removalPlan), backupPath, writersPaused: true,
+      const migrate = (backupPath, maintenance = { allowLiveWrites: true }) => applyMigration({
+        client, target, plan: removalPlan, approval: digest(removalPlan), backupPath, ...maintenance,
       });
       const file = join(directory, "orphan.json");
+      await assert.rejects(migrate(file, {}), /explicit/i);
+      await assert.rejects(migrate(file, { writersPaused: true, allowLiveWrites: true }), /exclusive/i);
       const untypedLink = { _id: new ObjectId(), sourceItemId: String(orphan._id).toUpperCase(), sourceType: "custom" };
       await restaurants.updateOne({ _id: restaurantId }, { $push: { takeAwayCatalog: untypedLink } });
       await assert.rejects(migrate(file), /orphan.*dependenc/i);
@@ -189,6 +191,28 @@ test("real MongoDB isolated migration only replaces menus, rolls back failures a
         await restaurants.updateOne({ _id: restaurantId }, { $set: { "dish_categories.0.name": "Plats" } });
       }
       assert.deepEqual(await readSnapshot(db), original);
+
+      const conflictDb = t.mock.method(client, "db", (name) => name === dbName ? db : clientDb(name));
+      const conflictCollection = t.mock.method(db, "collection", (name) => {
+        const selected = dbCollection(name);
+        if (name === "menus") {
+          const deleteOne = selected.deleteOne.bind(selected);
+          selected.deleteOne = async (...args) => {
+            await menus.updateOne({ _id: orphan._id }, { $set: { name: "Modifié pendant la transaction" } });
+            return deleteOne(...args);
+          };
+        }
+        return selected;
+      });
+      try {
+        await assert.rejects(migrate(file), /conflict.*without retry/i);
+        assert.equal(await menus.countDocuments(), 3);
+        assert.equal((await menus.findOne({ _id: orphan._id })).name, "Modifié pendant la transaction");
+      } finally {
+        conflictCollection.mock.restore();
+        conflictDb.mock.restore();
+        await menus.replaceOne({ _id: orphan._id }, storedOrphan);
+      }
 
       await db.command({ collMod: "menus", validator: { $nor: [{ _id: legacy[1]._id, schemaVersion: 2 }] } });
       await assert.rejects(migrate(file), { code: 121 });

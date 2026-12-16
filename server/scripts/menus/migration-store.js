@@ -198,8 +198,13 @@ async function writeBackup(file, body) {
   }
 }
 
-function assertMaintenance(writersPaused) {
-  if (writersPaused !== true) throw new Error("Pause the Dashboard, API and any other writers before changing menus.");
+function assertMaintenance(writersPaused, allowLiveWrites = false) {
+  if (writersPaused === true && allowLiveWrites === true) {
+    throw new Error("Paused writers and live writes are mutually exclusive.");
+  }
+  if (writersPaused !== true && allowLiveWrites !== true) {
+    throw new Error("Pause writers or explicitly authorize live writes before changing menus.");
+  }
 }
 
 function versionFilter(original) {
@@ -251,8 +256,8 @@ async function assertUnchangedForCommit(db, menus, dependencies, orphans) {
   await assertNoOrphanDependencies(db, orphans);
 }
 
-async function applyMigration({ client, target, plan, approval, backupPath, writersPaused }) {
-  assertMaintenance(writersPaused);
+async function applyMigration({ client, target, plan, approval, backupPath, writersPaused, allowLiveWrites }) {
+  assertMaintenance(writersPaused, allowLiveWrites);
   verifyPlan(plan);
   if (approval !== digest(plan) || !plan.candidate.length) throw new Error("Explicit approval of the non-empty plan fingerprint is required.");
   const identity = await verifyTarget(client, target);
@@ -273,7 +278,11 @@ async function applyMigration({ client, target, plan, approval, backupPath, writ
     throw new Error("Existing backup is for another target or plan.");
   }
   const db = client.db(target.dbName);
+  let attempted = false;
   return client.withSession((session) => session.withTransaction(async () => {
+    // Let the driver confirm a commit, but do not replay writes after a conflict in live mode.
+    if (allowLiveWrites === true && attempted) throw new Error("Transaction conflict: migration stopped without retry.");
+    attempted = true;
     await assertNoOrphanDependencies(db, orphans, session);
     const live = await readSnapshot(db, session);
     assertDependencies(live, dependencies);
