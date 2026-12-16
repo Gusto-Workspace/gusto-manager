@@ -173,7 +173,7 @@ router.get("/owner/restaurants/:id", authenticateToken, async (req, res) => {
         "_id firstname lastname restaurantProfiles",
       );
     } else {
-      restaurantQuery = restaurantQuery.populate("menus").populate("employees", "+password +loginDelivery");
+      restaurantQuery = restaurantQuery.populate("employees", "+password +loginDelivery");
     }
     const restaurant = await restaurantQuery;
 
@@ -204,74 +204,13 @@ router.get("/restaurants/:id", async (req, res) => {
   try {
     const { id } = req.params;
 
-    const restaurant = await RestaurantModel.findById(id).populate("menus");
+    const restaurant = await RestaurantModel.findById(id);
 
     if (!restaurant) {
       return res.status(404).json({ message: "Restaurant not found" });
     }
 
-    const resolveDish = (dishId, menu) => {
-      for (const category of restaurant.dish_categories || []) {
-        const categoryDish = category.dishes.find(
-          (currentDish) => currentDish._id.toString() === dishId.toString(),
-        );
-        const subCategory = (category.subCategories || []).find((candidate) =>
-          candidate.dishes.some(
-            (currentDish) => currentDish._id.toString() === dishId.toString(),
-          ),
-        );
-        const dish =
-          categoryDish ||
-          subCategory?.dishes.find(
-            (currentDish) => currentDish._id.toString() === dishId.toString(),
-          );
-
-        if (dish) {
-          return {
-            _id: dish._id,
-            name: dish.name,
-            description: dish.description,
-            price: dish.price,
-            showOnWebsite: dish.showOnWebsite,
-            vegan: dish.vegan,
-            vegetarian: dish.vegetarian,
-            bio: dish.bio,
-            glutenFree: dish.glutenFree,
-            category: category.name,
-            subCategory: subCategory?.name || "",
-          };
-        }
-      }
-
-      return (
-        (menu.menuDishes || []).find(
-          (dish) => dish._id.toString() === dishId.toString(),
-        ) || dishId
-      );
-    };
-
-    let restaurantData = {
-      ...restaurant.toObject(),
-      menus: restaurant.menus.map((menu) => ({
-        _id: menu._id,
-        name: menu.name,
-        description: menu.description,
-        price: menu.price,
-        type: menu.type,
-        visible: menu.visible,
-        created_at: menu.created_at,
-        combinations: menu.combinations,
-        dishes: menu.dishes.map((dishId) => resolveDish(dishId, menu)),
-        customGroups: (menu.customGroups || []).map((group) => ({
-          categoryId: group.categoryId,
-          categoryName: group.categoryName,
-          relation: group.relation,
-          relations: group.relations || [],
-          dishes: (group.dishes || []).map((dishId) => resolveDish(dishId, menu)),
-        })),
-      })),
-    };
-
+    let restaurantData = restaurant.toObject();
     const serviceBlockedRange = buildPublicReservationServiceBlockedRange({
       restaurant: restaurantData,
     });
@@ -590,7 +529,6 @@ router.post(
 
       const updatedRestaurant = await RestaurantModel.findById(restaurantId)
         .populate("owner_id", "firstname")
-        .populate("menus")
         .populate("employees", "+password +loginDelivery");
 
       const decoratedRestaurant = decorateRestaurantEmployees(

@@ -3,7 +3,7 @@ const { orderedNews } = require("./news-publication.service");
 const PUBLIC_RESTAURANT_FIELDS = [
   "_id", "name", "address", "phone", "email", "website", "social_media",
   "opening_hours", "exceptional_closures", "dish_categories",
-  "drink_categories", "wine_categories", "news", "menus", "giftCards",
+  "drink_categories", "wine_categories", "news", "giftCards",
   "giftCardSettings",
 ];
 

@@ -33,6 +33,14 @@
   "buttons": {
     "logout": "Déconnexion"
   },
+  "deleteConfirmation": {
+    "close": "Fermer",
+    "cancel": "Annuler",
+    "confirm": "Supprimer",
+    "pending": "Suppression…",
+    "warning": "Cette suppression est définitive.",
+    "subcategoryTitle": "Supprimer la sous-catégorie"
+  },
   "printMenu": {
     "action": "Imprimer la carte",
     "invalidWebsite": "Aucun site internet valide n’est associé à ce restaurant."

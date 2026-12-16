@@ -620,7 +620,7 @@ test("public restaurant serialization preserves website fields and removes inter
 
   assert.equal(publicRestaurant.name, "Restaurant test");
   assert.equal(publicRestaurant.dish_categories.length, 1);
-  assert.equal(publicRestaurant.menus.length, 1);
+  assert.equal(publicRestaurant.menus, undefined);
   assert.equal(publicRestaurant.giftCards.length, 1);
   assert.equal(publicRestaurant.reservationsSettings.auto_accept, true);
   assert.equal(

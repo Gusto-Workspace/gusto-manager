@@ -21,6 +21,7 @@ const { sendTakeAwayOrderEmail } = require("./take-away-mailer.service");
 const { sanitizeTakeAwaySmsSettings, orderStatusSmsEvent, addOrderStatusSmsEvent, addRefundConfirmedSmsEvent } = require("../sms/take-away-sms-settings.service");
 const { normalizeSmsPhone } = require("../sms/sms-phone.service");
 const adjustments = require("./take-away-adjustments.service");
+const { projectMenuImport, applyMenuImport } = require("./menu-import.service");
 
 const ACTIVE_ORDER_STATUSES = [
   "pending",
@@ -431,40 +432,13 @@ function getWineTakeAwayOptions(wine = {}) {
     .filter((option) => option.name);
 }
 
-function getMenuCombinationLabel(combination = {}, index = 0) {
-  const categories = Array.isArray(combination.categories)
-    ? combination.categories.map(cleanString).filter(Boolean)
-    : [];
-  return (
-    categories.join(" + ") ||
-    cleanString(combination.description) ||
-    `Option ${index + 1}`
-  );
-}
-
-function getMenuTakeAwayOptions(menu = {}) {
-  return (Array.isArray(menu.combinations) ? menu.combinations : [])
-    .map((combination, index) => ({
-      name: getMenuCombinationLabel(combination, index),
-      price: normalizeMoney(combination.price, 0),
-    }))
-    .filter((option) => option.name);
-}
-
-function getDisplayPriceForMenu(menu = {}) {
-  const optionPrices = getMenuTakeAwayOptions(menu)
-    .map((option) => option.price)
-    .filter((price) => price > 0);
-  if (optionPrices.length) return Math.min(...optionPrices);
-  return normalizeMoney(menu.price, 0);
-}
-
 function findSourceItem(
   restaurant,
   sourceType,
   sourceItemId,
   sourceCategoryId,
   sourceSubCategoryId,
+  menuSources = [],
 ) {
   const targetId = cleanString(sourceItemId);
   if (!targetId) return null;
@@ -581,19 +555,19 @@ function findSourceItem(
   }
 
   if (sourceType === "menu") {
-    const menu = (restaurant.menus || []).find(
+    const menu = menuSources.find(
       (candidate) => String(candidate._id) === targetId,
     );
     if (menu) {
-      const options = getMenuTakeAwayOptions(menu);
+      const projection = projectMenuImport(menu);
       return {
         item: menu,
         category: null,
-        takeAwayOptions: options,
+        menuProjection: projection,
         sourceSnapshot: {
           name: menu.name,
           description: menu.description || "",
-          price: options.length ? 0 : normalizeMoney(menu.price, 0),
+          price: projection.price ?? 0,
           categoryName: "Menus",
         },
       };
@@ -603,7 +577,7 @@ function findSourceItem(
   return null;
 }
 
-function listImportableSourceItems(restaurant) {
+function listImportableSourceItems(restaurant, menuSources = []) {
   const items = [];
   const importedSourceKeys = new Set(
     (restaurant.takeAwayCatalog || [])
@@ -642,18 +616,19 @@ function listImportableSourceItems(restaurant) {
     }
   }
 
-  for (const menu of restaurant.menus || []) {
-    const options = getMenuTakeAwayOptions(menu);
+  for (const menu of menuSources) {
+    const { options, price, requiresPositivePrice, ignoresDishSupplements } = projectMenuImport(menu);
+    const positivePrices = options.map(({ price }) => price).filter((price) => price > 0);
     items.push({
       sourceType: "menu",
       sourceItemId: String(menu._id),
       name: menu.name,
       description: menu.description || "",
-      price: options.length
-        ? getDisplayPriceForMenu(menu)
-        : normalizeMoney(menu.price, 0),
+      price: positivePrices.length ? Math.min(...positivePrices) : price,
       categoryName: "Menus",
       options,
+      requiresPositivePrice,
+      ignoresDishSupplements,
       alreadyEnabled: importedSourceKeys.has(`menu:${String(menu._id)}`),
     });
   }
@@ -744,6 +719,7 @@ function upsertCatalogItemFromSource({
   sourceCategoryId = null,
   sourceSubCategoryId = null,
   overrides = {},
+  menuSources,
 }) {
   const sourceMatch = findSourceItem(
     restaurant,
@@ -751,6 +727,7 @@ function upsertCatalogItemFromSource({
     sourceItemId,
     sourceCategoryId,
     sourceSubCategoryId,
+    menuSources,
   );
 
   if (!sourceMatch) {
@@ -783,15 +760,16 @@ function upsertCatalogItemFromSource({
       snapshot.subCategoryName ||
       snapshot.categoryName ||
       "À emporter",
-    price:
-      overrides.price !== undefined
+    price: sourceMatch.menuProjection ? 0
+      : overrides.price !== undefined
         ? normalizeMoney(overrides.price, snapshot.price)
         : (sourceMatch.takeAwayPrice ?? snapshot.price),
     active: overrides.active !== undefined ? Boolean(overrides.active) : true,
     visible:
       overrides.visible !== undefined ? Boolean(overrides.visible) : true,
     sortOrder: Number(overrides.sortOrder || catalogItem?.sortOrder || 0),
-    options: Array.isArray(overrides.options)
+    options: sourceMatch.menuProjection ? []
+      : Array.isArray(overrides.options)
       ? normalizeCatalogItemInput(overrides).options
       : sourceMatch.takeAwayOptions?.length
         ? sourceMatch.takeAwayOptions
@@ -801,6 +779,7 @@ function upsertCatalogItemFromSource({
     updatedAt: new Date(),
   };
 
+  if (sourceMatch.menuProjection) applyMenuImport(payload, sourceMatch.menuProjection, overrides);
   if (catalogItem) {
     Object.assign(catalogItem, payload);
   } else {
@@ -3403,11 +3382,11 @@ async function replayPendingTakeAwayEffects() {
   return { checked: orders.length, replayed };
 }
 
-async function loadRestaurantForTakeAway(restaurantId) {
-  return RestaurantModel.findById(restaurantId)
+async function loadRestaurantForTakeAway(restaurantId, session) {
+  const query = RestaurantModel.findById(restaurantId)
     .populate("owner_id", "firstname")
-    .populate("employees")
-    .populate("menus");
+    .populate("employees");
+  return session ? query.session(session) : query;
 }
 
 module.exports = {

@@ -193,6 +193,7 @@ export default function DashboardPage(props) {
             </div>
 
             <DashboardComponent
+              menuList={restaurantContext.menuList}
               restaurantData={restaurantContext.restaurantData}
               dataLoading={restaurantContext.dataLoading}
               reservationsList={restaurantContext.reservationsList}

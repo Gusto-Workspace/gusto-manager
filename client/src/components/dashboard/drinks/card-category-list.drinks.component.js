@@ -88,7 +88,7 @@ export default function CardCategoryListComponent(props) {
 
       {/* Titre + infos */}
       <div className="flex flex-col gap-4 justify-between h-full">
-        <h2 className="text-base mx-auto px-8 text-center tablet:text-lg font-semibold text-darkBlue text-balance">
+        <h2 className="text-base mx-auto px-8 text-center tablet:text-lg font-medium text-darkBlue text-balance">
           {props.category.name}
         </h2>
 

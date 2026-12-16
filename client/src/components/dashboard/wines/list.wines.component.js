@@ -1,4 +1,5 @@
 import { useState, useContext, useId, useEffect } from "react";
+import CatalogDeleteDialog from "../_shared/catalog-delete-dialog.dashboard.component";
 import { useRouter } from "next/router";
 
 // I18N
@@ -53,6 +54,7 @@ export default function ListWinesComponent(props) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [selectedWine, setSelectedWine] = useState(null);
+  const [isDeletingWine, setIsDeletingWine] = useState(false);
   const [hoveredTooltip, setHoveredTooltip] = useState(null);
   const [wines, setWines] = useState(
     props.subCategory ? props.subCategory.wines : props.category.wines,
@@ -189,6 +191,7 @@ export default function ListWinesComponent(props) {
           console.error("Error deleting subcategory:", error);
         });
     } else if (selectedWine) {
+      setIsDeletingWine(true);
       const apiUrl = `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantContext?.restaurantData?._id}/wines/${selectedWine._id}`;
       const params = props.subCategory
         ? {
@@ -208,7 +211,8 @@ export default function ListWinesComponent(props) {
         })
         .catch((error) => {
           console.error("Error deleting wine:", error);
-        });
+        })
+        .finally(() => setIsDeletingWine(false));
     }
   }
 
@@ -473,43 +477,18 @@ export default function ListWinesComponent(props) {
       </div>
 
       {isDeleteModalOpen && (
-        <div className="fixed inset-0 flex items-center justify-center z-[100]">
-          <div
-            onClick={closeDeleteModal}
-            className="fixed inset-0 bg-black bg-opacity-20"
-          />
-          <div className="bg-white p-6 rounded-lg shadow-lg w-[400px] z-10">
-            <h2 className="text-xl font-semibold mb-6 text-center">
-              {t("buttons.deleteWine")}
-            </h2>
-
-            <p className="mb-6 text-center">
-              {t("buttons.confirmDelete", {
-                wineName: selectedWine?.name,
-              })}
-            </p>
-
-            <div className="flex gap-4 justify-center">
-              <button
-                className="px-4 py-2 rounded-lg bg-blue text-white"
-                onClick={handleDeleteConfirm}
-              >
-                {t("buttons.yes")}
-              </button>
-
-              <button
-                className="px-4 py-2 rounded-lg bg-red text-white"
-                onClick={closeDeleteModal}
-              >
-                {t("buttons.no")}
-              </button>
-            </div>
-          </div>
-        </div>
+        <CatalogDeleteDialog
+          title={t("buttons.deleteWine")}
+          name={selectedWine?.name}
+          onCancel={closeDeleteModal}
+          onConfirm={handleDeleteConfirm}
+          pending={isDeletingWine}
+        />
       )}
 
       {isModalOpen && (
         <AddModaleWinesComponent
+          isSubCategory
           setIsModalOpen={setIsModalOpen}
           setEditingCategory={setEditingCategory}
           setIsDeleting={setIsDeleting}

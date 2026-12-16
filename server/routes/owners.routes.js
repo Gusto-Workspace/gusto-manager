@@ -80,8 +80,7 @@ router.get("/owner/get-data", authenticateToken, async (req, res) => {
       owner_id: req.user.id,
     })
       .populate("owner_id", "firstname")
-      .populate("employees")
-      .populate("menus") : null;
+      .populate("employees") : null;
 
     const decoratedRestaurant = decorateRestaurantEmployees(
       restaurant,
