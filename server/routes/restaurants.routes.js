@@ -163,7 +163,7 @@ router.get("/owner/restaurants/:id", authenticateToken, async (req, res) => {
     let restaurantQuery = RestaurantModel.findOne({ _id: id, owner_id: req.user.id });
     if (reservationsScope) {
       restaurantQuery = restaurantQuery.select(
-        "_id name website opening_hours exceptional_closures options reservationsSettings owner_id employees stripeSecretKey",
+        "_id name website reservationOrigin opening_hours exceptional_closures options reservationsSettings owner_id employees stripeSecretKey",
       );
     }
     restaurantQuery = restaurantQuery.populate("owner_id", "firstname");

@@ -1483,11 +1483,13 @@ export default function AddReservationComponent(props) {
 
       if (!isEditing) {
         reservationPayload.requestBankHold = shouldRequestBankHold;
-        reservationPayload.returnUrl = `${String(
-          props.restaurantData?.website ||
-            process.env.NEXT_PUBLIC_SITE_URL ||
-            "",
-        ).replace(/\/+$/, "")}/reservations/bank-hold/finalize`;
+        if (!props.restaurantData?.reservationOrigin) {
+          reservationPayload.returnUrl = `${String(
+            props.restaurantData?.website ||
+              process.env.NEXT_PUBLIC_SITE_URL ||
+              "",
+          ).replace(/\/+$/, "")}/reservations/bank-hold/finalize`;
+        }
       }
     }
 

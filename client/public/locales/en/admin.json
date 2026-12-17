@@ -23,6 +23,10 @@
       "phone": "Phone Number",
       "email": "Contact email",
       "web": "Website",
+      "reservationOrigin": {
+        "label": "Booking origin",
+        "help": "Fill in this field only if reservations are hosted on a different domain from the restaurant website."
+      },
       "stripeSecretKey": "Restaurant Stripe key (if necessary)",
       "owner": "Owner",
       "contact": "Contact Informations",

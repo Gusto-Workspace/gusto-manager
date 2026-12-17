@@ -1,4 +1,5 @@
 const SibApiV3Sdk = require("sib-api-v3-sdk");
+const { resolveReservationOrigin } = require("./reservation-origin.service");
 const {
   createReservationManageToken,
 } = require("./reservation-manage-token.service");
@@ -429,23 +430,8 @@ function buildEmailHtml({ bodyHtml, restaurantName, actionUrl, actionLabel }) {
   </html>`;
 }
 
-function getPublicWebsiteOrigin(website) {
-  const raw = String(website || "").trim();
-  if (!raw) return "";
-
-  try {
-    return new URL(raw).origin;
-  } catch (_) {
-    try {
-      return new URL(`https://${raw}`).origin;
-    } catch (error) {
-      return "";
-    }
-  }
-}
-
 function buildReservationManageUrl({ restaurant, reservation }) {
-  const origin = getPublicWebsiteOrigin(restaurant?.website);
+  const origin = resolveReservationOrigin(restaurant);
   const reservationId = String(reservation?._id || "").trim();
 
   if (!origin || !reservationId) return "";
