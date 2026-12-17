@@ -13,7 +13,11 @@ import DonutChartComponent from "./donut-chart.dashboard.component";
 import MonthlyGiftCardSalesChart from "./monthly-gift-card-sales-chart.dashboard.component";
 import TransactionsDashboardComponent from "./transactions.dashboard.component";
 import LastPayoutDashboardComponent from "./last-payout.dashboard.component";
-import MonthlyCounterVisits from "./montly-counter-visits.component";
+import MonthlyActivityChart from "./monthly-activity-chart.component";
+import {
+  hasStandaloneReservationPage,
+  showOnlineTransactions,
+} from "./dashboard-activity.utils";
 import {
   activeFinancialModules,
   FINANCIAL_MODULE_LABELS,
@@ -27,7 +31,7 @@ function EmptyChartComponent() {
 export default function DashboardComponent(props) {
   const hasGiftCardModule = Boolean(props.restaurantData?.options?.gift_card);
   const hasTakeAwayModule = Boolean(props.restaurantData?.options?.take_away);
-  const hasStripeTransactions = hasGiftCardModule || hasTakeAwayModule;
+  const hasSalesChart = hasGiftCardModule || hasTakeAwayModule;
   const restaurantId = props.restaurantData?._id;
   const activeModules = activeFinancialModules(props.restaurantData?.options);
   const menus = props.menuList.list?.menus;
@@ -41,6 +45,9 @@ export default function DashboardComponent(props) {
   //  ---- States pour les VISITES ----
   const [monthlyVisits, setMonthlyVisits] = useState([]);
   const [visitsLoading, setVisitsLoading] = useState(true);
+  const [monthlyReservations, setMonthlyReservations] = useState([]);
+  const [reservationsLoading, setReservationsLoading] = useState(true);
+  const [reservationsError, setReservationsError] = useState("");
 
   // ---- States pour les PAIEMENTS ----
   const [payments, setPayments] = useState([]);
@@ -63,6 +70,13 @@ export default function DashboardComponent(props) {
   const [salesCurrency, setSalesCurrency] = useState("eur");
   const [salesError, setSalesError] = useState("");
   const [exportModules, setExportModules] = useState([]);
+  const [hasBankHoldPayments, setHasBankHoldPayments] = useState(false);
+  const hasStripeTransactions = showOnlineTransactions(
+    props.restaurantData?.options,
+    props.restaurantData?.reservationsSettings?.bank_hold,
+    hasBankHoldPayments ||
+      (props.restaurantData?.options?.reservations && exportModules.length > 0),
+  );
   const [exportModulesLoading, setExportModulesLoading] = useState(false);
   const [exportModulesError, setExportModulesError] = useState("");
   const salesCache = useRef(new Map());
@@ -261,8 +275,10 @@ export default function DashboardComponent(props) {
       const response = await axios.get(
         `${process.env.NEXT_PUBLIC_API_URL}/owner/restaurants/${requestedId}/payments/export-modules`,
       );
-      if (currentRestaurant.current === requestedId)
+      if (currentRestaurant.current === requestedId) {
         setExportModules(response.data.modules || []);
+        setHasBankHoldPayments(response.data.hasBankHoldPayments === true);
+      }
     } catch (error) {
       if (currentRestaurant.current === requestedId)
         setExportModulesError(
@@ -274,6 +290,27 @@ export default function DashboardComponent(props) {
         setExportModulesLoading(false);
     }
   }, [restaurantId]);
+
+  useEffect(() => {
+    if (props.dataLoading || !restaurantId || !props.canReadReservations) return;
+    const request = new AbortController();
+    setReservationsLoading(true);
+    setReservationsError("");
+    axios.get(
+      `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/reservations/monthly`,
+      { signal: request.signal },
+    ).then(({ data }) => {
+      if (!request.signal.aborted) setMonthlyReservations(data.data);
+    }).catch(() => {
+      if (!request.signal.aborted) {
+        setMonthlyReservations([]);
+        setReservationsError("Impossible de charger les réservations mensuelles.");
+      }
+    }).finally(() => {
+      if (!request.signal.aborted) setReservationsLoading(false);
+    });
+    return () => request.abort();
+  }, [props.canReadReservations, props.dataLoading, restaurantId]);
 
   // ---- Récupération des visites mensuelles ----
 
@@ -315,18 +352,21 @@ export default function DashboardComponent(props) {
 
   useEffect(() => {
     setShowPaymentsDetails(false);
-    if (!props.dataLoading && hasStripeTransactions) {
+    if (!props.dataLoading && restaurantId && hasStripeTransactions) {
       fetchGiftCardSales();
       fetchGiftCardPayouts();
-      fetchMonthlySales();
     }
   }, [
     props.dataLoading,
+    restaurantId,
     hasStripeTransactions,
     fetchGiftCardSales,
     fetchGiftCardPayouts,
-    fetchMonthlySales,
   ]);
+
+  useEffect(() => {
+    if (!props.dataLoading && restaurantId && hasSalesChart) fetchMonthlySales();
+  }, [props.dataLoading, restaurantId, hasSalesChart, fetchMonthlySales]);
 
   useEffect(() => {
     if (!props.dataLoading && restaurantId) fetchExportModules();
@@ -361,6 +401,21 @@ export default function DashboardComponent(props) {
   // ou celles dont options[optionKey] est à true
   const mainDashboardCards = dashboardData.filter(
     (card) => !card.optionKey || opts[card.optionKey] === true,
+  );
+  const showReservationsChart = !props.dataLoading && props.canReadReservations;
+  const showVisitsChart = !props.dataLoading && (
+    !showReservationsChart ||
+    props.restaurantData?.website?.trim() ||
+    props.restaurantData?.reservationOrigin?.trim() ||
+    monthlyVisits.some((point) => point.visits > 0)
+  );
+  const lastPayout = hasStripeTransactions && (
+    <LastPayoutDashboardComponent
+      dataLoading={payoutsLoading}
+      payouts={payouts}
+      setShowPaymentsDetails={setShowPaymentsDetails}
+      showPaymentsDetails={showPaymentsDetails}
+    />
   );
 
   return (
@@ -407,15 +462,32 @@ export default function DashboardComponent(props) {
         )}
       </div>
 
-      {!props.dataLoading && (
-        <MonthlyCounterVisits
-          data={monthlyVisits}
-          loading={visitsLoading}
-          title="Visites mensuelles de votre site internet"
-        />
+      {(showVisitsChart || showReservationsChart) && (
+        <div className={`grid grid-cols-1 gap-2 midTablet:gap-4 ${
+          showVisitsChart && showReservationsChart ? "desktop:grid-cols-2" : ""
+        }`}>
+          {showVisitsChart && (
+            <MonthlyActivityChart
+              data={monthlyVisits}
+              loading={visitsLoading}
+              title={hasStandaloneReservationPage(props.restaurantData)
+                ? "Visites mensuelles de votre page de réservations"
+                : "Visites mensuelles de votre site internet"}
+            />
+          )}
+          {showReservationsChart && (
+            <MonthlyActivityChart
+              data={monthlyReservations}
+              loading={reservationsLoading}
+              error={reservationsError}
+              metric="reservations"
+              title="Réservations mensuelles"
+            />
+          )}
+        </div>
       )}
 
-      {hasStripeTransactions && (
+      {hasSalesChart ? (
         <div className="flex flex-col desktop:flex-row gap-2 midTablet:gap-4">
           <div className="w-full">
             <MonthlyGiftCardSalesChart
@@ -497,15 +569,10 @@ export default function DashboardComponent(props) {
                 },
               )}
 
-            <LastPayoutDashboardComponent
-              dataLoading={payoutsLoading}
-              payouts={payouts}
-              setShowPaymentsDetails={setShowPaymentsDetails}
-              showPaymentsDetails={showPaymentsDetails}
-            />
+            {lastPayout}
           </div>
         </div>
-      )}
+      ) : lastPayout}
 
       {(showPaymentsDetails ||
         (!hasStripeTransactions && exportModules.length > 0) ||
@@ -522,7 +589,9 @@ export default function DashboardComponent(props) {
           dataLoading={paymentsLoading}
           filterLoading={filterLoading}
           handleRefundSuccess={handleRefundSuccess}
-          fetchMonthlySales={() => fetchMonthlySales(true)}
+          fetchMonthlySales={() => {
+            if (hasSalesChart) fetchMonthlySales(true);
+          }}
           onFetchPaymentsByClient={fetchPaymentsByClient}
           onResetPayments={resetPayments}
           isFiltered={isFiltered}

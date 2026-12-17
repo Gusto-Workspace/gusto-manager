@@ -1,6 +1,8 @@
 import {
   AreaChart,
   Area,
+  BarChart,
+  Bar,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -16,7 +18,7 @@ function formatPeriod(label) {
   return `${month}/${year}`;
 }
 
-function VisitsTooltip({ active, payload, label }) {
+function ActivityTooltip({ active, payload, label, unit, isReservations }) {
   if (active && payload && payload.length) {
     return (
       <div className="rounded-xl border border-darkBlue/10 bg-white/95 px-3 py-2 shadow-md text-xs">
@@ -27,38 +29,37 @@ function VisitsTooltip({ active, payload, label }) {
           <span className="font-semibold text-darkBlue">
             {payload[0].value}
           </span>{" "}
-          visites
+          {unit}
         </p>
+        {isReservations && (
+          <p className="text-darkBlue/70">
+            <span className="font-semibold text-darkBlue">
+              {payload[0].payload.guests}
+            </span>{" "}
+            couverts
+          </p>
+        )}
       </div>
     );
   }
   return null;
 }
 
-export default function MonthlyCounterVisits({
+export default function MonthlyActivityChart({
   data = [],
   loading = false,
   title,
+  metric = "visits",
+  error,
   height = 320,
 }) {
-  const totalVisits = Array.isArray(data)
-    ? data.reduce((sum, d) => sum + (d.visits || 0), 0)
-    : 0;
-  const lastPoint =
-    Array.isArray(data) && data.length > 0 ? data[data.length - 1] : null;
-
-  // ----- Calcul dynamique de la largeur de l’axe Y -----
-  let maxVisits = 0;
-  if (Array.isArray(data) && data.length > 0) {
-    maxVisits = data.reduce((max, d) => {
-      const v = typeof d.visits === "number" ? d.visits : Number(d.visits) || 0;
-      return Math.max(max, v);
-    }, 0);
-  }
-
-  // On ne regarde que la partie entière pour déterminer la tranche
-  const intMax = Math.floor(Math.abs(maxVisits));
-  const digits = String(intMax || 0).length; // 0 -> "0" -> 1
+  const isReservations = metric === "reservations";
+  const unit = isReservations ? "réservations" : "visites";
+  const Chart = isReservations ? BarChart : AreaChart;
+  const total = data.reduce((sum, point) => sum + point[metric], 0);
+  const lastPoint = data.at(-1);
+  const maximum = data.reduce((max, point) => Math.max(max, point[metric]), 0);
+  const digits = String(maximum).length;
 
   const yAxisWidth =
     digits === 1 ? 28 :
@@ -69,7 +70,7 @@ export default function MonthlyCounterVisits({
   return (
     <section
       className="
-        relative overflow-hidden
+        relative flex min-w-0 flex-col overflow-hidden
         rounded-2xl border border-darkBlue/10
         bg-white/50
         px-4 py-4 tablet:px-6 tablet:py-5
@@ -83,7 +84,7 @@ export default function MonthlyCounterVisits({
             {title}
           </h2>
           <p className="text-[11px] tablet:text-xs text-darkBlue/60">
-            Historique des visites mensuelles sur les 13 derniers mois.
+            Historique des {unit} mensuelles sur les 13 derniers mois.
           </p>
         </div>
 
@@ -92,7 +93,9 @@ export default function MonthlyCounterVisits({
             <span className="w-2 h-2 rounded-full bg-darkBlue" />
             <span className="text-darkBlue/70">
               Total :{" "}
-              <span className="font-semibold text-darkBlue">{totalVisits}</span>
+              <span className="font-semibold text-darkBlue">
+                {lastPoint ? total : "—"}
+              </span>
             </span>
           </div>
 
@@ -101,7 +104,7 @@ export default function MonthlyCounterVisits({
               <span className="text-darkBlue/60">
                 Mois en cours :{" "}
                 <span className="font-semibold text-darkBlue">
-                  {lastPoint.visits}
+                  {lastPoint[metric]}
                 </span>
               </span>
             </div>
@@ -110,7 +113,7 @@ export default function MonthlyCounterVisits({
       </header>
 
       {/* Chart */}
-      <div className="relative z-10">
+      <div className="relative z-10 mt-auto">
         {loading ? (
           <div
             className="flex flex-col items-center justify-center gap-2 text-darkBlue/40"
@@ -119,17 +122,17 @@ export default function MonthlyCounterVisits({
             <Loader2 className="size-6 animate-spin" />
             <span className="text-sm italic">Chargement…</span>
           </div>
-        ) : data.length === 0 ? (
+        ) : error || data.length === 0 ? (
           <div
             className="flex items-center justify-center text-sm italic text-darkBlue/40"
             style={{ height }}
           >
-            Aucune donnée de visite disponible pour l’instant.
+            {error || "Aucune donnée de visite disponible pour l’instant."}
           </div>
         ) : (
           <div style={{ width: "100%", height }}>
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart
+              <Chart
                 data={data}
                 margin={{ top: 10, right: 10, left: -10, bottom: 0 }}
               >
@@ -162,8 +165,10 @@ export default function MonthlyCounterVisits({
                   tickLine={false}
                   width={yAxisWidth}
                 />
-                <Tooltip content={<VisitsTooltip />} />
-                <Area
+                <Tooltip content={<ActivityTooltip unit={unit} isReservations={isReservations} />} />
+                {isReservations ? (
+                  <Bar dataKey={metric} fill="#131E36" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                ) : <Area
                   type="monotone"
                   dataKey="visits"
                   stroke="#131E36"
@@ -178,8 +183,8 @@ export default function MonthlyCounterVisits({
                   dot={{ r: 2, fill: "#131E36" }}
                   isAnimationActive={true}
                   animationDuration={1200}
-                />
-              </AreaChart>
+                />}
+              </Chart>
             </ResponsiveContainer>
           </div>
         )}

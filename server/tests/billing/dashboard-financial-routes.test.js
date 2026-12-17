@@ -5,6 +5,7 @@ const Restaurant = require("../../models/restaurant.model");
 const GiftOrder = require("../../models/gift-card-order.model");
 const TakeAwayOrder = require("../../models/take-away-order.model");
 const Employee = require("../../models/employee.model");
+const Reservation = require("../../models/reservation.model");
 
 // Synthetic claims, database fixtures and read-only Stripe stub; no env file,
 // network listener, live Stripe key or real payment operation is involved.
@@ -31,6 +32,7 @@ let payoutOrderQueries = [];
 let onSiteQueries = [];
 let stripeError = null;
 let searchEnabled = false;
+let capturedBankHold = false;
 const searches = [];
 const stripePath = require.resolve("stripe");
 require.cache[stripePath] = {
@@ -127,6 +129,9 @@ Restaurant.findById = (id) => query(restaurants[id] || null);
 GiftOrder.exists = async () => null;
 TakeAwayOrder.exists = async (filter) =>
   filter.restaurant_id === restaurantId ? { _id: "order-paid" } : null;
+Reservation.exists = async (filter) =>
+  capturedBankHold && filter.restaurant_id === restaurantId &&
+  filter["bankHold.status"] === "captured";
 GiftOrder.find = (filter) => {
   assert.ok(filter.restaurantId);
   return query([]);
@@ -289,9 +294,29 @@ test("employee membership and dashboard permission are enforced, including for e
 });
 
 test("historical paid modules remain selectable when both subscription flags are off", async () => {
+  capturedBankHold = true;
   const result = await request({ endpoint: "export-modules", method: "GET" });
   assert.equal(result.status, 200);
   assert.deepEqual(result.body.modules, ["gift_card", "take_away"]);
+  assert.equal(result.body.hasBankHoldPayments, true);
+});
+
+test("full and partial captures display the captured amount only for the matching restaurant", () => {
+  const { formatChargeForDashboard } = require("../../routes/transactions.routes");
+  for (const [captured, amount] of [[4500, "45.00"], [1750, "17.50"]]) {
+    const charge = {
+      id: "ch_bank_hold",
+      amount: 4500,
+      amount_captured: captured,
+      status: "succeeded",
+      metadata: { type: "reservation_bank_hold_payment", restaurantId },
+    };
+    const payment = formatChargeForDashboard({ charge, expectedRestaurantId: restaurantId });
+    assert.equal(payment.type, "bank_hold_capture");
+    assert.equal(payment.grossAmount, amount);
+    assert.equal(payment.bankHold.capturedAmountCents, captured);
+    assert.equal(formatChargeForDashboard({ charge, expectedRestaurantId: otherId }), null);
+  }
 });
 
 test("dates and modules are validated before Stripe, empty and combined PDFs are valid", async () => {
@@ -394,7 +419,7 @@ test("Stripe-only history is discovered with scoped metadata searches and no ful
   assert.equal(result.status, 200);
   assert.deepEqual(result.body.modules, ["gift_card"]);
   assert.equal(stripeReads, before);
-  assert.equal(searches.length, 2);
+  assert.equal(searches.length, 3);
   assert.ok(
     searches.every(
       (query) =>

@@ -649,6 +649,7 @@ test("dashboard renders one shared chart for each active-module scenario and a s
       exports,
       React,
       process: { env: {} },
+      URL,
       require: (name) => {
         if (name === "react") return React;
         if (name in stubs) return stubs[name];
@@ -658,6 +659,7 @@ test("dashboard renders one shared chart for each active-module scenario and a s
     return exports;
   }
   const utils = load("financial-dashboard.utils.js");
+  const activity = load("dashboard-activity.utils.js", {});
   const empty = () => null;
   const Chart = (props) =>
     React.createElement(
@@ -674,9 +676,10 @@ test("dashboard renders one shared chart for each active-module scenario and a s
     "./donut-chart.dashboard.component": empty,
     "./monthly-gift-card-sales-chart.dashboard.component": Chart,
     "./transactions.dashboard.component": empty,
-    "./last-payout.dashboard.component": empty,
-    "./montly-counter-visits.component": empty,
+    "./last-payout.dashboard.component": () => React.createElement("div", null, "Bloc virements"),
+    "./monthly-activity-chart.component": ({ title }) => React.createElement("h2", null, title),
     "./financial-dashboard.utils": utils,
+    "./dashboard-activity.utils": activity,
   }).default;
   for (const [options, count, selector, label] of [
     [{ gift_card: true }, 1, false, "Vente cartes cadeaux"],
@@ -688,12 +691,33 @@ test("dashboard renders one shared chart for each active-module scenario and a s
       React.createElement(Dashboard, {
         restaurantData: { _id: "a", options },
         dataLoading: false,
+        menuList: {},
       }),
     );
     assert.equal((html.match(/data-financial-chart/g) || []).length, count);
     assert.equal(html.includes('aria-label="Module des ventes"'), selector);
     if (label) assert.ok(html.includes(label));
   }
+  for (const [enabled, showPayments] of [[true, true], [false, false], [undefined, false]]) {
+    const html = renderToStaticMarkup(React.createElement(Dashboard, {
+      restaurantData: {
+        _id: "a",
+        options: { reservations: true },
+        reservationsSettings: { bank_hold: { enabled, amount_per_person: 20 } },
+      },
+      dataLoading: false,
+      canReadReservations: true,
+      menuList: {},
+    }));
+    assert.equal(html.includes("Bloc virements"), showPayments);
+    assert.match(html, /Réservations mensuelles/);
+    assert.doesNotMatch(html, /Visites mensuelles/);
+  }
+  assert.equal(activity.showOnlineTransactions({ reservations: true }, { enabled: false }, true), true);
+  assert.equal(activity.hasStandaloneReservationPage({ website: "EXAMPLE.com/menu", reservationOrigin: "https://example.com:443/" }), false);
+  assert.equal(activity.hasStandaloneReservationPage({ website: "example.com", reservationOrigin: "https://book.example.com" }), true);
+  assert.equal(activity.hasStandaloneReservationPage({ reservationOrigin: "https://book.example.com" }), true);
+  assert.equal(activity.hasStandaloneReservationPage({ website: "example.com" }), false);
 });
 
 test("PDF generates empty reports and a paginated mixed-module financial table", async () => {

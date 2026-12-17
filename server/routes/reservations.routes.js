@@ -15,6 +15,7 @@ const router = express.Router();
 
 // DATE-FNS
 const { format } = require("date-fns");
+const { DateTime } = require("luxon");
 
 // MIDDLEWARE
 const authenticateToken = require("../middleware/authentificate-token");
@@ -7756,6 +7757,57 @@ router.get("/public/restaurants/:id/reservations", async (req, res) => {
 /* ---------------------------------------------------------
    GET RESERVATIONS LIST
 --------------------------------------------------------- */
+router.get(
+  "/restaurants/:id/reservations/monthly",
+  authenticateToken,
+  authorizeRestaurantAccess({ paramName: "id", requiredOption: "dashboard" }),
+  async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    try {
+      const restaurant = await RestaurantModel.findById(req.authorizedRestaurant._id)
+        .select("_id owner_id options.reservations")
+        .lean();
+      if (!restaurant?.options?.reservations ||
+          !(await canManageRestaurantReservations(req.user, restaurant))) {
+        return res.status(403).json({ message: "Forbidden" });
+      }
+
+      // The service date is a local calendar day stored at UTC midnight.
+      const month = DateTime.now().setZone("Europe/Paris").startOf("month");
+      const firstMonth = month.minus({ months: 12 });
+      const nextMonth = month.plus({ months: 1 });
+      const rows = await ReservationModel.aggregate([
+        {
+          $match: {
+            restaurant_id: restaurant._id,
+            reservationDate: {
+              $gte: new Date(firstMonth.toISODate()),
+              $lt: new Date(nextMonth.toISODate()),
+            },
+            status: { $in: ["Confirmed", "Late", "Finished"] },
+          },
+        },
+        {
+          $group: {
+            _id: { $dateToString: { date: "$reservationDate", format: "%Y-%m" } },
+            reservations: { $sum: 1 },
+            guests: { $sum: "$numberOfGuests" },
+          },
+        },
+      ]);
+      const counts = new Map(rows.map(({ _id, ...totals }) => [_id, totals]));
+      const data = Array.from({ length: 13 }, (_, index) => {
+        const label = firstMonth.plus({ months: index }).toFormat("yyyy-MM");
+        return { label, ...(counts.get(label) || { reservations: 0, guests: 0 }) };
+      });
+      return res.json({ data });
+    } catch (error) {
+      console.error("Erreur lors du chargement des réservations mensuelles :", error);
+      return res.status(500).json({ message: "Impossible de charger les réservations mensuelles." });
+    }
+  },
+);
+
 router.get(
   "/restaurants/:id/reservations",
   authenticateToken,

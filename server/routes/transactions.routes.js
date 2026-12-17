@@ -548,6 +548,7 @@ async function fetchCapturedBankHoldFallbackTransactions({
             receipt_url: String(charge?.receipt_url || "").trim(),
             payment_method_details: charge?.payment_method_details || {},
           },
+          expectedRestaurantId: String(restaurantId),
           balanceTransaction,
           giftPurchaseByPaymentIntent: new Map(),
           reservationByPaymentIntent: new Map([
@@ -676,6 +677,13 @@ function formatChargeForDashboard({
   const reservationId = getStripeReservationId(charge);
   const stripeTransactionType = getStripeTransactionType(charge);
   const isBankHoldTransaction = isReservationBankHoldTransaction(charge);
+  const metadataRestaurantId = getStripeMetadataValue(charge, "restaurantId");
+  if (
+    isBankHoldTransaction && expectedRestaurantId && metadataRestaurantId &&
+    metadataRestaurantId !== expectedRestaurantId
+  ) {
+    return null;
+  }
   const isGiftCardTransaction = isStripeGiftCardTransaction(
     charge,
     expectedRestaurantId,
@@ -1351,11 +1359,12 @@ router.get(
     try {
       res.set("Cache-Control", "private, no-store");
       const restaurant = await loadFinancialRestaurant(req.params.id);
-      if (!restaurant.stripeSecretKey) return res.json({ modules: [] });
+      if (!restaurant.stripeSecretKey)
+        return res.json({ modules: [], hasBankHoldPayments: false });
       const cached = moduleDiscoveryCache.get(String(restaurant._id));
       if (cached && cached.expires > Date.now())
-        return res.json({ modules: cached.modules });
-      const [gift, takeAway] = await Promise.all([
+        return res.json(cached.history);
+      const [gift, takeAway, bankHoldCapture] = await Promise.all([
         GiftCardOrderModel.exists({
           restaurantId: restaurant._id,
           paymentStatus: "succeeded",
@@ -1369,6 +1378,11 @@ router.get(
             { paymentStatus: { $in: ["paid", "refunded"] } },
           ],
         }),
+        ReservationModel.exists({
+          restaurant_id: restaurant._id,
+          "bankHold.status": "captured",
+          "bankHold.paymentIntentId": { $regex: "^pi_" },
+        }),
       ]);
       const found = new Set();
       if (
@@ -1380,14 +1394,19 @@ router.get(
         found.add("gift_card");
       if (takeAway) found.add("take_away");
       const missing = MODULES.filter((module) => !found.has(module));
-      if (missing.length) {
+      if (bankHoldCapture) found.add("bank_hold_capture");
+      const missingTypes = missing.map((module) => [
+        module, module === "gift_card" ? "gift_card" : "takeaway_order",
+      ]);
+      if (!bankHoldCapture) {
+        missingTypes.push(["bank_hold_capture", "reservation_bank_hold_payment"]);
+      }
+      if (missingTypes.length) {
         const stripe = financialStripe(restaurant);
         // Indexed Stripe metadata searches avoid re-reading the entire account
         // history on every dashboard visit. Local histories cover search delay.
         if (stripe.paymentIntents?.search && stripe.charges?.search) {
-          for (const module of missing) {
-            const type =
-              module === "gift_card" ? "gift_card" : "takeaway_order";
+          for (const [module, type] of missingTypes) {
             const query = `metadata['restaurantId']:'${restaurant._id}' AND metadata['type']:'${type}' AND status:'succeeded'`;
             const intents = await stripe.paymentIntents.search({
               query,
@@ -1411,7 +1430,8 @@ router.get(
                 (charge) =>
                   charge.status === "succeeded" &&
                   charge.paid &&
-                  charge.captured &&
+                charge.captured &&
+                (module !== "bank_hold_capture" || charge.amount_captured > 0) &&
                   String(charge.metadata?.restaurantId) ===
                     String(restaurant._id) &&
                   charge.metadata?.type === type,
@@ -1419,7 +1439,7 @@ router.get(
             )
               found.add(module);
           }
-        } else {
+        } else if (missing.length) {
           const { rows } = await readFinancialTransactions({
             stripe,
             restaurant,
@@ -1429,14 +1449,17 @@ router.get(
           rows.forEach((row) => found.add(row.module));
         }
       }
-      const modules = MODULES.filter((module) => found.has(module));
+      const history = {
+        modules: MODULES.filter((module) => found.has(module)),
+        hasBankHoldPayments: found.has("bank_hold_capture"),
+      };
       if (moduleDiscoveryCache.size >= 100)
         moduleDiscoveryCache.delete(moduleDiscoveryCache.keys().next().value);
       moduleDiscoveryCache.set(String(restaurant._id), {
-        modules,
+        history,
         expires: Date.now() + 60000,
       });
-      return res.json({ modules });
+      return res.json(history);
     } catch (error) {
       return financialError(res, error);
     }
