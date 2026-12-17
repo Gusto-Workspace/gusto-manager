@@ -23,6 +23,10 @@
       "email": "Email de contact",
       "phone": "Téléphone",
       "web": "Site Web",
+      "reservationOrigin": {
+        "label": "Origine de réservation",
+        "help": "Renseignez ce champ uniquement si les réservations sont hébergées sur un domaine distinct du site internet du restaurant."
+      },
       "stripeSecretKey": "Clé secrète Stripe du restaurant (si nécessaire)",
       "owner": "Propriétaire",
       "contact": "Informations de contact",

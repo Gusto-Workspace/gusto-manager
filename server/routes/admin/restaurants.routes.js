@@ -7,6 +7,9 @@ const stripe = require("stripe")(process.env.STRIPE_API_SECRET_KEY);
 const authenticateAdmin = require("../../middleware/authenticate-admin");
 const { requireAdminRole, requireSuperAdmin } = require("../../middleware/authenticate-admin");
 const { saveRestaurantWithEstablishment } = require("../../services/commercial/establishments.service");
+const { normalizeReservationOrigin } = require("../../services/reservations/reservation-origin.service");
+
+const invalidReservationOrigin = "Indiquez une origine HTTPS sans chemin, paramètres ni fragment.";
 
 // MODELS
 const RestaurantModel = require("../../models/restaurant.model");
@@ -218,6 +221,11 @@ router.post("/admin/add-restaurant", requireAdminRole, async (req, res) => {
   const { restaurantData, ownerData, existingOwnerId, stripeSecretKey } =
     req.body;
 
+  const reservationOrigin = normalizeReservationOrigin(restaurantData?.reservationOrigin);
+  if (reservationOrigin === null) {
+    return res.status(400).json({ message: invalidReservationOrigin });
+  }
+
   try {
     let owner;
 
@@ -277,6 +285,7 @@ router.post("/admin/add-restaurant", requireAdminRole, async (req, res) => {
       phone: restaurantData.phone,
       email: restaurantData.email,
       website: restaurantData.website,
+      reservationOrigin: reservationOrigin || undefined,
       stripeSecretKey: encryptedKey,
       owner_id: owner._id,
       opening_hours: restaurantData.opening_hours,
@@ -339,6 +348,11 @@ router.post("/admin/add-restaurant", requireAdminRole, async (req, res) => {
 router.put("/admin/restaurants/:id", requireAdminRole, async (req, res) => {
   const { restaurantData, ownerData, existingOwnerId, stripeSecretKey } =
     req.body;
+
+  const reservationOrigin = normalizeReservationOrigin(restaurantData?.reservationOrigin);
+  if (reservationOrigin === null) {
+    return res.status(400).json({ message: invalidReservationOrigin });
+  }
 
   try {
     const restaurant = await RestaurantModel.findById(req.params.id);
@@ -450,6 +464,9 @@ router.put("/admin/restaurants/:id", requireAdminRole, async (req, res) => {
     restaurant.phone = restaurantData.phone;
     restaurant.email = restaurantData.email;
     restaurant.website = restaurantData.website;
+    if (restaurantData.reservationOrigin !== undefined) {
+      restaurant.reservationOrigin = reservationOrigin || undefined;
+    }
     restaurant.options = {
       dishes: restaurantData.options?.dishes ?? true,
       menus: restaurantData.options?.menus ?? true,

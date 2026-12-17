@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const { orderedNews } = require("../services/shared/news-publication.service");
+const { normalizeReservationOrigin } = require("../services/reservations/reservation-origin.service");
 const {
   DEFAULT_SMS_TEMPLATE,
 } = require("../services/sms/sms-message.service");
@@ -753,6 +754,13 @@ const restaurantSchema = new mongoose.Schema({
   phone: { type: String, required: true },
   email: { type: String, required: true },
   website: { type: String },
+  reservationOrigin: {
+    type: String,
+    validate: {
+      validator: (value) => normalizeReservationOrigin(value) !== null,
+      message: "Indiquez une origine HTTPS sans chemin, paramètres ni fragment.",
+    },
+  },
   stripeSecretKey: { type: String },
   stripeCustomerId: { type: String, default: "" },
   billingHistoryVisibleSince: { type: Date, select: false },

@@ -173,6 +173,7 @@ export default function AddRestaurantModal(props) {
           phone: props.restaurant.phone,
           email: props.restaurant.email,
           website: props.restaurant.website,
+          reservationOrigin: props.restaurant.reservationOrigin || "",
           options: {
             dishes: props.restaurant.options?.dishes ?? true,
             menus: props.restaurant.options?.menus ?? true,
@@ -525,6 +526,24 @@ export default function AddRestaurantModal(props) {
                   required={false}
                   errors={errors}
                 />
+                <div className="space-y-1">
+                  <label htmlFor="reservationOrigin" className="block text-sm font-medium text-darkBlue">
+                    {t("restaurants.form.reservationOrigin.label")}
+                  </label>
+                  <input
+                    id="reservationOrigin"
+                    type="text"
+                    inputMode="url"
+                    autoComplete="off"
+                    aria-describedby="reservationOriginHelp"
+                    placeholder="https://nom-du-restaurant.gusto-manager.com"
+                    className="border border-darkBlue/20 p-2 w-full rounded-lg"
+                    {...register("restaurantData.reservationOrigin")}
+                  />
+                  <p id="reservationOriginHelp" className="text-xs text-darkBlue/70">
+                    {t("restaurants.form.reservationOrigin.help")}
+                  </p>
+                </div>
               </div>
             </div>
 

@@ -1,6 +1,10 @@
 const { awaitingMove, renewReservationDayLock, runManualBankHold, RESERVATION_DAY_LOCK_HOLD_MS, reviewMove, bankDate, triggerAt, cancelAuthorization, conflict, recordReleasedMoveFailure } = require("../services/reservations/bank-hold-move.service");
 const { normalizeCompany } = require("../services/customers/company.service");
 const { validSchedule, holdApplies } = require("../services/reservations/bank-hold-schedule.service");
+const {
+  resolveReservationOrigin,
+  resolveReservationRedirectBase,
+} = require("../services/reservations/reservation-origin.service");
 const { sanitizePublicRestaurantData } = require("../services/shared/public-restaurant-serialization.service");
 
 const express = require("express");
@@ -2003,6 +2007,7 @@ async function releaseReservationDayLock(lock) {
 function buildPublicIdempotentReservationResponse(
   existingReservation,
   returnUrl,
+  restaurant,
 ) {
   if (existingReservation?.status === "AwaitingBankHold") {
     if (
@@ -2019,8 +2024,9 @@ function buildPublicIdempotentReservationResponse(
 
     const baseOrigin = (() => {
       try {
-        return new URL(String(returnUrl || "")).origin;
-      } catch {
+        return resolveReservationRedirectBase(restaurant, returnUrl);
+      } catch (error) {
+        if (error.status) throw error;
         return "";
       }
     })();
@@ -2571,13 +2577,14 @@ async function prepareBankHoldMove({
 
   let actionUrl = null;
   if (action === "request" || action === "renew") {
-    const origin = getPublicWebsiteOrigin(restaurant.website);
+    const origin = resolveReservationOrigin(restaurant);
+    const validOrigin = restaurant.reservationOrigin ? Boolean(origin) : origin.startsWith("https://");
     const email = String(
       changes.customerEmail ?? existing.customerEmail ?? "",
     ).trim();
     if (
       !stripe ||
-      !origin.startsWith("https://") ||
+      !validOrigin ||
       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
     )
       throw conflict(
@@ -3929,23 +3936,8 @@ function hashWaitlistOfferToken(token) {
     .digest("hex");
 }
 
-function getPublicWebsiteOrigin(website) {
-  const raw = String(website || "").trim();
-  if (!raw) return "";
-
-  try {
-    return new URL(raw).origin;
-  } catch (_) {
-    try {
-      return new URL(`https://${raw}`).origin;
-    } catch (error) {
-      return "";
-    }
-  }
-}
-
 function buildWaitlistOfferUrl({ restaurant, token }) {
-  const origin = getPublicWebsiteOrigin(restaurant?.website);
+  const origin = resolveReservationOrigin(restaurant);
   const safeToken = String(token || "").trim();
   if (!origin || !safeToken) return "";
   return `${origin}/reservations/waitlist-offer/${safeToken}`;
@@ -4169,7 +4161,7 @@ async function triggerWaitlistAutoPromotionForSlot({
     return { promoted: false, reason: "active_offer_exists" };
   }
 
-  const origin = getPublicWebsiteOrigin(restaurant.website);
+  const origin = resolveReservationOrigin(restaurant);
   if (!origin) {
     console.error("[waitlist-auto-promote] missing public website origin", {
       restaurantId: String(restaurantId),
@@ -4337,7 +4329,7 @@ async function triggerWaitlistAutoPromotionIfBlockingSlotWasFreed(slot) {
 
 async function triggerWaitlistAutoPromotionForRestaurant(restaurantId) {
   const restaurant = await RestaurantModel.findById(restaurantId).select(
-    "_id reservationsSettings website",
+    "_id reservationsSettings website reservationOrigin",
   );
   if (!restaurant || !isAutoWaitlistPromotionEnabled(restaurant)) {
     return { promoted: 0 };
@@ -4479,111 +4471,132 @@ async function runWaitlistMaintenance() {
   }
 }
 
+function assertPublicBankHoldIntentReference(reservation, intentType, intentId) {
+  const expectedType = reservation.bankHold?.flow === "scheduled" ? "setup" : "payment";
+  const intentField = expectedType === "setup" ? "setupIntentId" : "paymentIntentId";
+  if (intentType !== expectedType || !intentId || reservation.bankHold?.[intentField] !== intentId) {
+    throw conflict("Cette validation ne correspond pas à l’empreinte en cours.");
+  }
+  return intentField;
+}
+
+async function retrievePublicBankHoldIntent(stripe, intentType, intentId) {
+  try {
+    return intentType === "setup"
+      ? await stripe.setupIntents.retrieve(intentId)
+      : await stripe.paymentIntents.retrieve(intentId);
+  } catch (error) {
+    if ((error?.code || error?.raw?.code) !== "resource_missing") throw error;
+    throw conflict("Opération Stripe introuvable pour ce restaurant.");
+  }
+}
+
+function assertPublicBankHoldStripeState(intent, reservation, intentType, intentId, captured = false) {
+  const hold = reservation.bankHold;
+  if (
+    intent?.id !== intentId ||
+    !hold.stripeCustomerId ||
+    intent.customer !== hold.stripeCustomerId ||
+    !intent.payment_method ||
+    (intent.metadata?.reservationId && intent.metadata.reservationId !== String(reservation._id)) ||
+    (intent.metadata?.restaurantId && intent.metadata.restaurantId !== String(reservation.restaurant_id))
+  ) {
+    throw conflict("Cette opération Stripe ne correspond pas à la réservation.");
+  }
+
+  if (intentType === "setup") {
+    if (intent.status !== "succeeded") {
+      throw conflict("Enregistrement de carte non finalisé.");
+    }
+    return;
+  }
+
+  const amountCents = Math.round(hold.amountTotal * 100);
+  const capturedCents = hold.capturedAmountCents ?? amountCents;
+  const matchingAmount = captured
+    ? capturedCents > 0 && capturedCents <= amountCents &&
+      intent.amount_received === capturedCents && intent.amount_capturable === 0
+    : intent.amount_capturable === amountCents;
+  if (
+    intent.status !== (captured ? "succeeded" : "requires_capture") ||
+    intent.capture_method !== "manual" ||
+    intent.currency !== hold.currency ||
+    intent.amount !== amountCents ||
+    !matchingAmount
+  ) {
+    throw conflict("Autorisation bancaire non finalisée ou incohérente.");
+  }
+}
+
+async function publicBankHoldFinalizationResult(reservation) {
+  const restaurant = await fetchRestaurantFull(String(reservation.restaurant_id));
+  return {
+    reservation: omitReservationArrival(reservation),
+    restaurant: restaurant && sanitizePublicRestaurantData(restaurant),
+  };
+}
+
+async function replayPublicBankHoldFinalization(stripe, reservation, intentType, intentId) {
+  assertPublicBankHoldIntentReference(reservation, intentType, intentId);
+  const intent = await retrievePublicBankHoldIntent(stripe, intentType, intentId);
+  const current = await ReservationModel.findOne({
+    _id: reservation._id,
+    restaurant_id: reservation.restaurant_id,
+  }).select("restaurant_id status bankHold");
+  if (!current) throw conflict("La réservation n’est plus disponible.");
+  assertPublicBankHoldIntentReference(current, intentType, intentId);
+  const hold = current.bankHold;
+  const acceptedStates = intentType === "setup"
+    ? ["card_saved", "authorized", "captured"]
+    : ["authorized", "captured"];
+  if (
+    !["Pending", "Confirmed", "Late", "Finished", "NoShow"].includes(current.status) ||
+    !acceptedStates.includes(hold.status) ||
+    !hold.cardCollectedAt ||
+    !hold.stripePaymentMethodId
+  ) {
+    throw conflict("Cette réservation n’a pas d’empreinte finalisée pour cette opération.");
+  }
+  assertPublicBankHoldStripeState(intent, current, intentType, intentId, hold.status === "captured");
+  if (intent.payment_method !== hold.stripePaymentMethodId) {
+    throw conflict("La carte Stripe ne correspond pas à l’empreinte enregistrée.");
+  }
+  return publicBankHoldFinalizationResult(current);
+}
+
 async function finalizePublicBankHoldReservation({
   reservationId,
   intentType,
   intentId,
 }) {
   const reservation = await ReservationModel.findById(reservationId);
-  if (!reservation) {
-    throw new Error("Réservation introuvable.");
-  }
+  if (!reservation) throw new Error("Réservation introuvable.");
+  const intentField = assertPublicBankHoldIntentReference(reservation, intentType, intentId);
+  const restaurant = await RestaurantModel.findById(reservation.restaurant_id);
+  if (!restaurant) throw new Error("Restaurant introuvable.");
+  const stripe = getStripeClientForRestaurant(restaurant);
+  if (!stripe) throw new Error("Clé Stripe restaurant introuvable.");
 
   if (reservation.status !== "AwaitingBankHold") {
-    throw new Error("Cette réservation ne nécessite plus de validation carte.");
+    return replayPublicBankHoldFinalization(stripe, reservation, intentType, intentId);
   }
 
+  if (reservation.bankHold.expiresAt && reservation.bankHold.expiresAt <= new Date()) {
+    throw conflict("Le délai de validation de la carte est expiré.");
+  }
+  const intent = await retrievePublicBankHoldIntent(stripe, intentType, intentId);
+  assertPublicBankHoldStripeState(intent, reservation, intentType, intentId);
   const now = new Date();
-  const bankHoldExpiresAt = reservation?.bankHold?.expiresAt
-    ? new Date(reservation.bankHold.expiresAt)
-    : null;
-  if (
-    bankHoldExpiresAt &&
-    !Number.isNaN(bankHoldExpiresAt.getTime()) &&
-    bankHoldExpiresAt <= now
-  ) {
-    throw new Error("Le délai de validation de la carte est expiré.");
-  }
-
-  const restaurant = await RestaurantModel.findById(reservation.restaurant_id);
-  if (!restaurant) {
-    throw new Error("Restaurant introuvable.");
-  }
-
-  const stripe = getStripeClientForRestaurant(restaurant);
-  if (!stripe) {
-    throw new Error("Clé Stripe restaurant introuvable.");
-  }
-
-  const autoAccept = Boolean(restaurant?.reservationsSettings?.auto_accept);
-  const finalStatus = reservation.bankHold?.resumeStatus || (autoAccept ? "Confirmed" : "Pending");
-  let bankHoldUpdates = {};
-  let paymentIntentToRelease = "";
-  const expectedType = reservation.bankHold?.flow === "scheduled" ? "setup" : "payment";
-  const expectedId = expectedType === "setup" ? reservation.bankHold?.setupIntentId : reservation.bankHold?.paymentIntentId;
-  if (intentType !== expectedType || !expectedId || expectedId !== intentId) {
-    throw new Error("Cette validation ne correspond pas à l’empreinte en attente.");
-  }
-
-  if (intentType === "setup") {
-    const setupIntent = await stripe.setupIntents.retrieve(intentId);
-
-    if (!setupIntent || setupIntent.status !== "succeeded" || !setupIntent.payment_method ||
-        setupIntent.customer !== reservation.bankHold.stripeCustomerId) {
-      throw conflict("Enregistrement de carte non finalisé.");
-    }
-
-    if (
-      reservation?.bankHold?.setupIntentId &&
-      String(reservation.bankHold.setupIntentId) !== String(setupIntent.id)
-    ) {
-      throw new Error("SetupIntent invalide pour cette réservation.");
-    }
-
-    bankHoldUpdates = {
-      setupIntentId: setupIntent.id || "",
-      stripeCustomerId:
-        setupIntent.customer || reservation.bankHold.stripeCustomerId || "",
-      stripePaymentMethodId: setupIntent.payment_method || "",
-      cardCollectedAt: now,
-      status: "card_saved",
-      lastError: "",
-    };
-  } else if (intentType === "payment") {
-    const paymentIntent = await stripe.paymentIntents.retrieve(intentId);
-
-    if (!paymentIntent) {
-      throw new Error("PaymentIntent introuvable.");
-    }
-
-    if (paymentIntent.status !== "requires_capture" ||
-        paymentIntent.customer !== reservation.bankHold.stripeCustomerId ||
-        paymentIntent.amount_capturable !== Math.round(reservation.bankHold.amountTotal * 100) ||
-        paymentIntent.currency !== reservation.bankHold.currency) {
-      throw conflict("Autorisation bancaire non finalisée.");
-    }
-
-    if (
-      reservation?.bankHold?.paymentIntentId &&
-      String(reservation.bankHold.paymentIntentId) !== String(paymentIntent.id)
-    ) {
-      throw new Error("PaymentIntent invalide pour cette réservation.");
-    }
-
-    bankHoldUpdates = {
-      paymentIntentId: paymentIntent.id || "",
-      stripeCustomerId:
-        paymentIntent.customer || reservation.bankHold.stripeCustomerId || "",
-      stripePaymentMethodId: paymentIntent.payment_method || "",
-      cardCollectedAt: now,
-      authorizedAt: now,
-      status: "authorized",
-      lastError: "",
-    };
-    paymentIntentToRelease = String(paymentIntent.id || "").trim();
-  } else {
-    throw new Error("Type d’intent non supporté.");
-  }
+  const finalStatus = reservation.bankHold.resumeStatus ||
+    (restaurant.reservationsSettings?.auto_accept ? "Confirmed" : "Pending");
+  const isPayment = intentType === "payment";
+  const bankHoldUpdates = {
+    "bankHold.stripePaymentMethodId": intent.payment_method,
+    "bankHold.cardCollectedAt": now,
+    "bankHold.status": isPayment ? "authorized" : "card_saved",
+    "bankHold.lastError": "",
+    ...(isPayment && { "bankHold.authorizedAt": now }),
+  };
 
   const reminderFields = buildReminder24hFields({
     status: finalStatus,
@@ -4604,8 +4617,10 @@ async function finalizePublicBankHoldReservation({
   const finalizedReservation = await ReservationModel.findOneAndUpdate(
     {
       _id: reservationId,
+      restaurant_id: reservation.restaurant_id,
       status: "AwaitingBankHold",
-      [expectedType === "setup" ? "bankHold.setupIntentId" : "bankHold.paymentIntentId"]:expectedId,
+      [`bankHold.${intentField}`]: intentId,
+      "bankHold.stripeCustomerId": reservation.bankHold.stripeCustomerId,
       $or: [
         { "bankHold.expiresAt": null },
         { "bankHold.expiresAt": { $gt: now } },
@@ -4618,25 +4633,22 @@ async function finalizePublicBankHoldReservation({
         reminder24hDueAt: reminderFields.reminder24hDueAt,
         reminder24hSentAt: reminderFields.reminder24hSentAt,
         reminder24hLockedAt: reminderFields.reminder24hLockedAt,
-        ...Object.fromEntries(
-          Object.entries(bankHoldUpdates).map(([key, value]) => [
-            `bankHold.${key}`,
-            value,
-          ]),
-        ),
+        ...bankHoldUpdates,
       },
     },
     { new: true },
   );
 
   if (!finalizedReservation) {
-    const alreadyFinal = await ReservationModel.exists({
-      _id:reservationId, "bankHold.paymentIntentId":paymentIntentToRelease,
-      "bankHold.status":{$in:["authorized","captured"]},
+    const latestReservation = await ReservationModel.findOne({
+      _id: reservationId,
+      restaurant_id: reservation.restaurant_id,
     });
-    if (paymentIntentToRelease && !alreadyFinal) {
+    const alreadyFinal = latestReservation?.bankHold?.paymentIntentId === intentId &&
+      ["authorized", "captured"].includes(latestReservation.bankHold.status);
+    if (isPayment && !alreadyFinal) {
       try {
-        await stripe.paymentIntents.cancel(paymentIntentToRelease);
+        await stripe.paymentIntents.cancel(intentId);
       } catch (error) {
         const code = String(error?.code || error?.raw?.code || "").trim();
         if (
@@ -4647,7 +4659,7 @@ async function finalizePublicBankHoldReservation({
             "[bank-hold] impossible d'annuler l'autorisation devenue invalide",
             {
               reservationId: String(reservationId),
-              paymentIntentId: paymentIntentToRelease,
+              paymentIntentId: intentId,
               error: error?.raw?.message || error?.message || error,
             },
           );
@@ -4655,18 +4667,12 @@ async function finalizePublicBankHoldReservation({
       }
     }
 
-    const latestReservation = await ReservationModel.findById(reservationId)
-      .select("status bankHold.expiresAt")
-      .lean();
-
     if (!latestReservation) {
       throw new Error("Réservation introuvable.");
     }
 
     if (latestReservation.status !== "AwaitingBankHold") {
-      throw new Error(
-        "Cette réservation ne nécessite plus de validation carte.",
-      );
+      return replayPublicBankHoldFinalization(stripe, latestReservation, intentType, intentId);
     }
 
     const latestExpiresAt = latestReservation?.bankHold?.expiresAt
@@ -4677,10 +4683,10 @@ async function finalizePublicBankHoldReservation({
       !Number.isNaN(latestExpiresAt.getTime()) &&
       latestExpiresAt <= new Date()
     ) {
-      throw new Error("Le délai de validation de la carte est expiré.");
+      throw conflict("Le délai de validation de la carte est expiré.");
     }
 
-    throw new Error("Impossible de finaliser cette réservation.");
+    throw conflict("Impossible de finaliser cette réservation.");
   }
 
   if (
@@ -4746,14 +4752,7 @@ async function finalizePublicBankHoldReservation({
     console.error("Email finalize(public) failed:", e?.response?.body || e);
   }
 
-  const updatedRestaurant = await fetchRestaurantFull(
-    String(finalizedReservation.restaurant_id),
-  );
-
-  return {
-    reservation: omitReservationArrival(finalizedReservation),
-    restaurant: updatedRestaurant && sanitizePublicRestaurantData(updatedRestaurant),
-  };
+  return publicBankHoldFinalizationResult(finalizedReservation);
 }
 
 async function captureReservationBankHold({ restaurantId, reservationId, preview, amountCents }) {
@@ -5765,7 +5764,8 @@ router.post(
         });
       }
 
-      const baseUrl = String(req.body?.baseUrl || "").trim();
+      const restaurant = await RestaurantModel.findById(reservation.restaurant_id).select("reservationOrigin");
+      const baseUrl = resolveReservationRedirectBase(restaurant, req.body?.baseUrl, { legacyBaseUrl: true });
       if (!baseUrl) {
         return res.status(400).json({ message: "baseUrl manquant." });
       }
@@ -5774,11 +5774,9 @@ router.post(
         url: `${baseUrl}/reservations/${reservation._id}/bank-hold`,
       });
     } catch (err) {
+      if (err.status === 400) return res.status(400).json({ message: err.message });
       console.error(err);
-
-      return res.status(500).json({
-        message: "Impossible de relancer la validation",
-      });
+      return res.status(500).json({ message: "Impossible de relancer la validation" });
     }
   },
 );
@@ -6259,7 +6257,7 @@ router.post("/reservations/waitlist-offers/:token/accept", async (req, res) => {
       }
 
       if (acceptedReservation.status === "AwaitingBankHold") {
-        const origin = getPublicWebsiteOrigin(restaurant.website);
+        const origin = resolveReservationOrigin(restaurant);
         if (!origin) {
           return res.status(500).json({
             message:
@@ -6373,22 +6371,25 @@ router.post("/restaurants/:id/reservations", validateProvidedReservationStatus, 
   const restaurantId = req.params.id;
   const reservationData = req.body;
 
-  if (reservationData.idempotencyKey) {
-    const existing = await ReservationModel.findOne({
-      restaurant_id: restaurantId,
-      idempotencyKey: reservationData.idempotencyKey,
-    });
-
-    if (existing) {
-      const existingResponse = buildPublicIdempotentReservationResponse(
-        existing,
-        reservationData.returnUrl,
-      );
-      return res.status(existingResponse.status).json(existingResponse.body);
-    }
-  }
-
   try {
+    if (reservationData.idempotencyKey) {
+      const existing = await ReservationModel.findOne({
+        restaurant_id: restaurantId,
+        idempotencyKey: reservationData.idempotencyKey,
+      });
+
+      if (existing) {
+        const restaurant = existing.status === "AwaitingBankHold"
+          ? await RestaurantModel.findById(restaurantId).select("reservationOrigin")
+          : null;
+        const existingResponse = buildPublicIdempotentReservationResponse(
+          existing,
+          reservationData.returnUrl,
+          restaurant,
+        );
+        return res.status(existingResponse.status).json(existingResponse.body);
+      }
+    }
     const restaurant = await RestaurantModel.findById(restaurantId);
     if (!restaurant)
       return res.status(404).json({ message: "Restaurant not found" });
@@ -6450,6 +6451,7 @@ router.post("/restaurants/:id/reservations", validateProvidedReservationStatus, 
           const existingResponse = buildPublicIdempotentReservationResponse(
             existing,
             reservationData.returnUrl,
+            restaurant,
           );
           return res
             .status(existingResponse.status)
@@ -6756,7 +6758,10 @@ router.post("/restaurants/:id/reservations", validateProvidedReservationStatus, 
       // FLOW AVEC EMPREINTE / SETUP CARTE
       // -------------------------------------------------
       const returnUrl = String(reservationData.returnUrl || "").trim();
-      if (!returnUrl) {
+      const configuredBase = restaurant.reservationOrigin
+        ? resolveReservationRedirectBase(restaurant, returnUrl)
+        : "";
+      if (!configuredBase && !returnUrl) {
         return res.status(400).json({
           message: "returnUrl manquant pour la validation de la carte.",
         });
@@ -6812,7 +6817,7 @@ router.post("/restaurants/:id/reservations", validateProvidedReservationStatus, 
           reservation: await buildRealtimeReservationPayload(newReservation),
         });
 
-        const baseOrigin = new URL(returnUrl).origin;
+        const baseOrigin = configuredBase || resolveReservationRedirectBase(restaurant, returnUrl);
 
         return res.status(200).json({
           requiresAction: true,
@@ -6839,6 +6844,7 @@ router.post("/restaurants/:id/reservations", validateProvidedReservationStatus, 
       });
     }
     if (error.code === "BANK_HOLD_CONFLICT") return res.status(409).json({message:error.message});
+    if (error.status === 400) return res.status(400).json({ message: error.message });
     console.error("Error creating reservation:", error);
     return res.status(500).json({ message: "Internal server error" });
   }
@@ -7091,7 +7097,10 @@ router.post(
         // FLOW DASHBOARD AVEC EMPREINTE BANCAIRE
         // -------------------------------------------------
         const returnUrl = String(reservationData.returnUrl || "").trim();
-        if (!returnUrl) {
+        const configuredBase = restaurant.reservationOrigin
+          ? resolveReservationRedirectBase(restaurant, returnUrl)
+          : "";
+        if (!configuredBase && !returnUrl) {
           return res.status(400).json({
             message:
               "returnUrl manquant pour finaliser la validation de l’empreinte bancaire.",
@@ -7147,7 +7156,7 @@ router.post(
             reservation: await buildRealtimeReservationPayload(newReservation),
           });
 
-          const baseOrigin = new URL(returnUrl).origin;
+          const baseOrigin = configuredBase || resolveReservationRedirectBase(restaurant, returnUrl);
           const actionUrl = `${baseOrigin}/reservations/${newReservation._id}/bank-hold`;
 
           let emailSent = false;
@@ -7206,6 +7215,7 @@ router.post(
         });
       }
       if (error.code === "BANK_HOLD_CONFLICT") return res.status(409).json({message:error.message});
+      if (error.status === 400) return res.status(400).json({ message: error.message });
       console.error("Error creating dashboard reservation:", error);
       return res.status(500).json({ message: "Internal server error" });
     }
