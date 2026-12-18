@@ -310,13 +310,22 @@ export default function AddNewsComponent(props) {
 
               {imagePreview ? (
                 <div className="relative rounded-2xl overflow-hidden border border-darkBlue/10 bg-white/80 shadow-[0_10px_30px_rgba(19,30,54,0.06)]">
-                  <div className="relative aspect-[4/3] w-full">
+                  <div className="relative isolate aspect-[4/3] w-full">
+                    <Image
+                      src={imagePreview}
+                      alt=""
+                      aria-hidden="true"
+                      fill
+                      sizes="(max-width: 768px) 100vw, 50vw"
+                      className="scale-110 object-cover opacity-[.46] blur-[16px] saturate-[.78]"
+                      unoptimized
+                    />
                     <Image
                       src={imagePreview}
                       alt="Preview"
                       fill
                       sizes="(max-width: 768px) 100vw, 50vw"
-                      className="object-cover"
+                      className="z-10 object-contain"
                       unoptimized
                     />
                   </div>
