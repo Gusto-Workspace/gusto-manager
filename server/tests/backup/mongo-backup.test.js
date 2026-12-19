@@ -228,10 +228,19 @@ test("backup and restoration on an isolated local replica set", {
     if (name === "visitcounters") continue;
     const options = name === "planningpublications" ? { validator: { synthetic: { $type: "string" } } } : {};
     const collection = await source.createCollection(name, options);
-    if (name !== "employees" && name !== "planningpublications") await collection.insertOne({ synthetic: name });
+    if (!["employees", "planningpublications", "reservationdailytotals"].includes(name)) {
+      await collection.insertOne({ synthetic: name });
+    }
   }
   await source.createCollection("snapshotview", { viewOn: "restaurants", pipeline: [] });
   const restaurant = (await source.collection("restaurants").findOne())._id;
+  const Daily = require("../../models/reservation-daily-total.model");
+  const dailyName = Daily.collection.name;
+  const daily = source.collection(dailyName);
+  const serviceDay = { restaurant_id: restaurant, reservationDate: new Date("2026-05-01T00:00:00Z") };
+  const totals = { ...serviceDay, reservations: 2, guests: 9 };
+  await daily.createIndexes(Daily.schema.indexes().map(([key, options]) => ({ key, ...options })));
+  await daily.insertOne({ ...totals });
   const employee = new BSON.ObjectId();
   await source.collection("employees").insertOne({
     _id: employee,
@@ -306,6 +315,9 @@ test("backup and restoration on an isolated local replica set", {
     assert.deepEqual(JSON.parse(await readFile(path.join(directory, `${name}.json`), "utf8")), []);
   }
   assert.equal(await restoreMongoBackup(target, directory), expected.length);
+  const restoredDaily = target.collection(dailyName);
+  assert.deepEqual(await restoredDaily.findOne(serviceDay, { projection: { _id: 0 } }), totals);
+  await assert.rejects(restoredDaily.insertOne({ ...totals }), { code: 11000 });
   const employees = target.collection("employees");
   const restored = await employees.findOne({ _id: employee }, { promoteValues: false, bsonRegExp: true });
   const original = await source.collection("employees").findOne({ _id: employee }, { promoteValues: false, bsonRegExp: true });

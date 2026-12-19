@@ -73,6 +73,7 @@ function titleForNotification(n) {
     if (st === "Confirmed") return "Réservation confirmée";
     if (st === "Finished") return "Réservation terminée";
     if (st === "Canceled") return "Réservation annulée";
+    if (st === "Rejected") return "Réservation refusée";
     return "Nouvelle réservation";
   }
 

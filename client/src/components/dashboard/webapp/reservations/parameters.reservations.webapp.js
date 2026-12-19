@@ -249,7 +249,7 @@ export default function ParametersReservationComponent(props) {
 
   const [tablesCatalog, setTablesCatalog] = useState([]);
   const [emailTemplates, setEmailTemplates] = useState(
-    buildReservationEmailTemplatesState(),
+    buildReservationEmailTemplatesPayload(),
   );
   const [
     notifyRestaurantOnNewPublicReservation,
@@ -402,6 +402,9 @@ export default function ParametersReservationComponent(props) {
   useIsomorphicLayoutEffect(() => {
     if (restaurantContext?.restaurantData) {
       const parameters = restaurantContext.restaurantData.reservationsSettings;
+      const normalizedEmailTemplates = buildReservationEmailTemplatesPayload(
+        parameters.email_templates,
+      );
 
       const nextLunch =
         parameters?.table_occupancy_lunch_minutes === 0 ||
@@ -480,9 +483,7 @@ export default function ParametersReservationComponent(props) {
       setIsLoading(false);
       setDurationError({ lunch: false, dinner: false });
       setTablesCatalog(parameters.tables || []);
-      setEmailTemplates(
-        buildReservationEmailTemplatesState(parameters.email_templates),
-      );
+      setEmailTemplates(normalizedEmailTemplates);
       setNotifyRestaurantOnNewPublicReservation(
         parameters?.notify_restaurant_on_new_public_reservation ?? false,
       );
@@ -531,7 +532,7 @@ export default function ParametersReservationComponent(props) {
           table_occupancy_dinner_minutes: nextDinner,
         },
         emails: buildEmailsSectionSnapshot({
-          templates: parameters.email_templates,
+          templates: normalizedEmailTemplates,
           notifyRestaurantOnNewPublicReservation:
             parameters?.notify_restaurant_on_new_public_reservation ?? false,
         }),

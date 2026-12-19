@@ -30,6 +30,7 @@ const authorizeReservationAccess = authorizeRestaurantAccess({
 // MODELS
 const RestaurantModel = require("../models/restaurant.model");
 const ReservationModel = require("../models/reservation.model");
+const ReservationDailyTotal = require("../models/reservation-daily-total.model");
 const EmployeeModel = require("../models/employee.model");
 const ReservationDayLockModel = require("../models/reservation-day-lock.model");
 const {
@@ -7861,26 +7862,33 @@ router.get(
       const month = DateTime.now().setZone("Europe/Paris").startOf("month");
       const firstMonth = month.minus({ months: 12 });
       const nextMonth = month.plus({ months: 1 });
-      const rows = await ReservationModel.aggregate([
-        {
-          $match: {
-            restaurant_id: restaurant._id,
-            reservationDate: {
-              $gte: new Date(firstMonth.toISODate()),
-              $lt: new Date(nextMonth.toISODate()),
-            },
-            status: { $in: ["Confirmed", "Late", "Finished"] },
-          },
+      const range = {
+        restaurant_id: restaurant._id,
+        reservationDate: {
+          $gte: new Date(firstMonth.toISODate()),
+          $lt: new Date(nextMonth.toISODate()),
         },
-        {
-          $group: {
-            _id: { $dateToString: { date: "$reservationDate", format: "%Y-%m" } },
-            reservations: { $sum: 1 },
-            guests: { $sum: "$numberOfGuests" },
-          },
-        },
-      ]);
-      const counts = new Map(rows.map(({ _id, ...totals }) => [_id, totals]));
+      };
+      const period = { $dateToString: { date: "$reservationDate", format: "%Y-%m" } };
+      // Both reads must see the same side of each automatic deletion.
+      const rows = await mongoose.connection.transaction(async (session) => {
+        const current = await ReservationModel.aggregate([
+          { $match: { ...range, status: { $in: ["Confirmed", "Late", "Finished"] } } },
+          { $group: { _id: period, reservations: { $sum: 1 }, guests: { $sum: "$numberOfGuests" } } },
+        ]).session(session);
+        const archived = await ReservationDailyTotal.aggregate([
+          { $match: range },
+          { $group: { _id: period, reservations: { $sum: "$reservations" }, guests: { $sum: "$guests" } } },
+        ]).session(session);
+        return current.concat(archived);
+      }, { readConcern: { level: "snapshot" } });
+      const counts = new Map();
+      for (const row of rows) {
+        const totals = counts.get(row._id) || { reservations: 0, guests: 0 };
+        totals.reservations += row.reservations;
+        totals.guests += row.guests;
+        counts.set(row._id, totals);
+      }
       const data = Array.from({ length: 13 }, (_, index) => {
         const label = firstMonth.plus({ months: index }).toFormat("yyyy-MM");
         return { label, ...(counts.get(label) || { reservations: 0, guests: 0 }) };

@@ -22,6 +22,7 @@ import {
   createReservationDisplayStatusBuckets,
   createReservationDisplayStatusCounter,
   getReservationDisplayStatus,
+  getReservationMonthStatus,
 } from "@/components/_shared/reservations/reservation-status.utils";
 import { useReservationServiceClosure } from "./use-reservation-service-closure.reservations";
 import {
@@ -132,6 +133,7 @@ export default function ListReservationsComponent(props) {
     Expired: t("list.status.expired", "Expirées"),
     NoShow: t("list.status.noShow", "No-shows"),
     Canceled: t("list.status.canceled", "Annulées"),
+    Rejected: t("list.status.rejected", "Refusées"),
   };
 
   /* =========================================================
@@ -317,7 +319,7 @@ export default function ListReservationsComponent(props) {
       }
 
       dayAgg[key].total += 1;
-      const s = getReservationDisplayStatus(r.status);
+      const s = getReservationMonthStatus(r.status);
       if (dayAgg[key].byStatus[s] != null) {
         dayAgg[key].byStatus[s] += 1;
       }
@@ -329,9 +331,8 @@ export default function ListReservationsComponent(props) {
         if (hay.includes(term)) {
           dayAgg[key].matchTotal += 1;
 
-          const ms = getReservationDisplayStatus(r.status);
-          if (dayAgg[key].matchByStatus[ms] != null) {
-            dayAgg[key].matchByStatus[ms] += 1;
+          if (dayAgg[key].matchByStatus[s] != null) {
+            dayAgg[key].matchByStatus[s] += 1;
           }
         }
       }

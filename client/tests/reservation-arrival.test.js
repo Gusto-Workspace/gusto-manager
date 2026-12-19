@@ -17,11 +17,11 @@ function load(file, stubs = {}) {
     presets: [[packages.presetReact().default, { runtime: "automatic" }]],
     plugins: [packages.pluginTransformModulesCommonjs().default],
   });
-  const module = { exports: {} };
+  const loaded = { exports: {} };
   new Function("require", "module", "exports", code)(
-    (name) => name in stubs ? stubs[name] : require(name), module, module.exports,
+    (name) => name in stubs ? stubs[name] : require(name), loaded, loaded.exports,
   );
-  return module.exports;
+  return loaded.exports;
 }
 
 const serviceTime = load("_assets/utils/reservation-service-time.js");
@@ -178,6 +178,13 @@ test("both cards render an accessible check beside the existing badge, including
     }).default,
   ];
   for (const Card of cards) {
+    for (const [status, label] of [["Rejected", "Refusée"], ["Canceled", "Annulée"]]) {
+      const html = renderToStaticMarkup(React.createElement(Card, {
+        reservation: { ...reservation, status }, t,
+      }));
+      assert.ok(html.includes(label));
+      assert.ok(html.includes(statusUtils.getReservationStatusClassName("Canceled")));
+    }
     for (const status of ["Confirmed", "Late"]) {
       const render = (arrival, responsiveInlineLayout = false) => renderToStaticMarkup(
         React.createElement(Card, {
@@ -346,7 +353,9 @@ test("SSE, stale HTTP responses and planned finish converge on the highest arriv
 });
 
 test("arrival leaves month categories and their palette unchanged", () => {
-  assert.deepEqual(statusUtils.RESERVATION_DISPLAY_STATUS_KEYS, [
+  assert.equal(statusUtils.getReservationDisplayStatus("Rejected"), "Rejected");
+  assert.equal(statusUtils.getReservationMonthStatus("Rejected"), "Canceled");
+  assert.deepEqual([...new Set(statusUtils.RESERVATION_DISPLAY_STATUS_KEYS.map(statusUtils.getReservationMonthStatus))], [
     "Waitlist", "Pending", "Confirmed", "Finished", "Expired", "NoShow", "Canceled",
   ]);
   for (const file of [
