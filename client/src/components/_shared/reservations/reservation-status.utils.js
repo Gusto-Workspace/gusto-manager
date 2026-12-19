@@ -8,6 +8,7 @@ export const RESERVATION_DISPLAY_STATUS_KEYS = [
   "Expired",
   "NoShow",
   "Canceled",
+  "Rejected",
 ];
 
 export function getReservationDisplayStatus(status) {
@@ -27,11 +28,17 @@ export function getReservationDisplayStatus(status) {
     case "NoShow":
       return "NoShow";
     case "Canceled":
-    case "Rejected":
       return "Canceled";
+    case "Rejected":
+      return "Rejected";
     default:
       return String(status || "").trim() || null;
   }
+}
+
+export function getReservationMonthStatus(status) {
+  const displayStatus = getReservationDisplayStatus(status);
+  return displayStatus === "Rejected" ? "Canceled" : displayStatus;
 }
 
 export function getReservationStatusLabel(status) {
@@ -50,6 +57,8 @@ export function getReservationStatusLabel(status) {
       return "No-show";
     case "Canceled":
       return "Annulée";
+    case "Rejected":
+      return "Refusée";
     default:
       return String(status || "").trim() || "-";
   }
@@ -70,6 +79,7 @@ export function getReservationStatusClassName(status) {
     case "NoShow":
       return "bg-[#F59E0B1A] text-[#B45309] border-[#F59E0B66]";
     case "Canceled":
+    case "Rejected":
       return "bg-red/10 text-red border-red/30";
     default:
       return "bg-darkBlue/5 text-darkBlue/70 border-darkBlue/20";
@@ -85,6 +95,7 @@ export function createReservationDisplayStatusCounter() {
     Expired: 0,
     NoShow: 0,
     Canceled: 0,
+    Rejected: 0,
   };
 }
 
@@ -97,5 +108,6 @@ export function createReservationDisplayStatusBuckets() {
     Expired: [],
     NoShow: [],
     Canceled: [],
+    Rejected: [],
   };
 }

@@ -2,6 +2,7 @@ const cron = require("node-cron");
 const Stripe = require("stripe");
 
 const ReservationModel = require("../../models/reservation.model");
+const ReservationDailyTotal = require("../../models/reservation-daily-total.model");
 const RestaurantModel = require("../../models/restaurant.model");
 const { broadcastToRestaurant } = require("../shared/sse-bus.service");
 const { onReservationStatusChanged } = require("../customers/customers.service");
@@ -277,7 +278,36 @@ async function deleteReservation({ reservation, restaurantCache }) {
     });
   }
 
-  await ReservationModel.findByIdAndDelete(reservation._id);
+  const dateField = TERMINAL_STATUS_DATE_FIELDS[reservation.status];
+  const filter = {
+    _id: reservation._id,
+    restaurant_id: reservation.restaurant_id,
+    status: reservation.status,
+    [dateField]: reservation[dateField],
+    updatedAt: reservation.updatedAt ?? null,
+    "bankHold.processingLockedAt": null,
+    "bankHold.moveReleaseTarget": null,
+    "bankHold.manualOperation": null,
+  };
+  // The conditional delete claims the contribution exactly once, even across workers.
+  const deleted = reservation.status === "Finished"
+    ? await ReservationModel.db.transaction(async (session) => {
+        const row = await ReservationModel.findOneAndDelete(filter, { session }).lean();
+        if (!row) return false;
+        if (!(row.reservationDate instanceof Date) || !Number.isFinite(row.numberOfGuests)) {
+          throw new Error("Cannot archive incomplete reservation totals");
+        }
+        const serviceDay = new Date(row.reservationDate);
+        serviceDay.setUTCHours(0, 0, 0, 0);
+        await ReservationDailyTotal.updateOne(
+          { restaurant_id: row.restaurant_id, reservationDate: serviceDay },
+          { $inc: { reservations: 1, guests: row.numberOfGuests } },
+          { upsert: true, session },
+        );
+        return true;
+      }, { writeConcern: { w: "majority" } })
+    : await ReservationModel.findOneAndDelete(filter);
+  if (!deleted) return false;
 
   broadcastToRestaurant(String(reservation.restaurant_id), {
     type: "reservation_deleted",
@@ -433,28 +463,22 @@ async function runReservationLifecycleCron() {
           [dateField]: { $lte: cutoff },
           $nor: [{ expirationEmailQueuedAt: { $ne: null }, expirationEmailSentAt: null, expirationEmailStatus: { $in: ["pending", "processing", null] } }],
         }).select(
-          `_id restaurant_id customerFirstName customerLastName customerEmail customerPhone numberOfGuests reservationDate reservationTime status ${dateField} bankHold`,
+          `_id restaurant_id customerFirstName customerLastName customerEmail customerPhone numberOfGuests reservationDate reservationTime status ${dateField} bankHold updatedAt`,
         );
 
         dueByStatus.get(status).push(...dueReservations);
       }
     }
 
-    for (const status of ["Finished", "Expired"]) {
-      for (const reservation of dueByStatus.get(status)) {
-        await deleteReservation({
-          reservation,
-          restaurantCache,
-        });
-      }
-    }
-
-    for (const status of ["Canceled", "Rejected", "NoShow"]) {
-      for (const reservation of dueByStatus.get(status)) {
-        await deleteReservation({
-          reservation,
-          restaurantCache,
-        });
+    let firstDeletionError;
+    for (const reservations of dueByStatus.values()) {
+      for (const reservation of reservations) {
+        try {
+          await deleteReservation({ reservation, restaurantCache });
+        } catch (error) {
+          // A failed transfer must not starve other restaurants or expiration emails.
+          firstDeletionError ??= error;
+        }
       }
     }
 
@@ -469,6 +493,7 @@ async function runReservationLifecycleCron() {
 
     await runWaitlistMaintenance();
     await sendQueuedExpirationEmails();
+    if (firstDeletionError) throw firstDeletionError;
   } finally {
     lifecycleRunInProgress = false;
   }

@@ -62,6 +62,8 @@
       "confirmed": "Confirmées",
       "late": "En retard",
       "finished": "Terminées",
+      "canceled": "Annulées",
+      "rejected": "Refusées",
       "noShow": "No-shows"
     },
     "card": {
