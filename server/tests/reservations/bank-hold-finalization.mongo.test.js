@@ -218,6 +218,32 @@ test("finalisation publique des empreintes sur MongoDB", {
     assert.equal((await finish(sample)).status, 409);
   });
 
+  await t.test("finalisation malgré un verrou de journée occupé plus de quatre secondes", async () => {
+    const sample = await fixture("payment", "auto");
+    const reservation = await sample.snapshot();
+    const day = new Date(reservation.reservationDate.toISOString().slice(0, 10));
+    const Lock = require("../../models/reservation-day-lock.model");
+    sample.remote.beforeRetrieve = () => Lock.updateOne(
+      { restaurant_id: reservation.restaurant_id, reservationDate: day },
+      { $set: { owner: "other", lockedUntil: new Date(Date.now() + 4800) } },
+      { upsert: true },
+    );
+    assert.equal((await finish(sample)).status, 200);
+    assert.equal((await sample.snapshot()).status, "Confirmed");
+    assert.equal(await sample.notifications(), 1);
+  });
+
+  await t.test("expiration pendant la lecture Stripe sans reprise des couverts", async () => {
+    const sample = await fixture("setup", "manual");
+    sample.remote.beforeRetrieve = () => Reservation.updateOne(
+      { _id: sample._id },
+      { $set: { "bankHold.expiresAt": new Date(Date.now() - 1000) } },
+    );
+    assert.equal((await finish(sample)).status, 409);
+    assert.equal((await sample.snapshot()).status, "AwaitingBankHold");
+    assert.equal(await sample.notifications(), 0);
+  });
+
   await t.test("une erreur Stripe temporaire et un délai expiré ne valident pas la réservation", async () => {
     const sample = await fixture("setup", "manual");
     const before = await sample.snapshot();

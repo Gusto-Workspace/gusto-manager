@@ -118,7 +118,8 @@ function fixture(t, status = "Confirmed") {
   }));
   t.mock.method(Restaurant, "updateMany", async () => {});
   t.mock.method(DayLock, "findOneAndUpdate", async (_filter, update) => update.$set);
-  t.mock.method(DayLock, "updateOne", async () => {});
+  t.mock.method(DayLock, "updateOne", async () => ({ matchedCount: 1 }));
+  t.mock.method(DayLock.db, "transaction", async (write) => write(null));
 
   const writes = [];
   const matching = (filter) => [reservation, other].filter(sift(filter));

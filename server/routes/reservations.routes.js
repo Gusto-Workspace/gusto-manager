@@ -1934,7 +1934,11 @@ function applyExpiredFields(reservation, nextStatus) {
   reservation.expiredAt = nextStatus === "Expired" ? new Date() : null;
 }
 
-async function acquireReservationDayLock({ restaurantId, reservationDateUTC }) {
+async function acquireReservationDayLock({
+  restaurantId,
+  reservationDateUTC,
+  waitMs = RESERVATION_DAY_LOCK_WAIT_MS,
+}) {
   const normalizedDay = normalizeReservationDayToUTC(reservationDateUTC);
   if (!normalizedDay) {
     const error = new Error("invalid_reservation_day_lock");
@@ -1943,7 +1947,7 @@ async function acquireReservationDayLock({ restaurantId, reservationDateUTC }) {
   }
 
   const owner = randomUUID();
-  const deadline = Date.now() + RESERVATION_DAY_LOCK_WAIT_MS;
+  const deadline = Date.now() + waitMs;
 
   do {
     const now = new Date();
@@ -1989,8 +1993,50 @@ async function acquireReservationDayLock({ restaurantId, reservationDateUTC }) {
   throw error;
 }
 
+// Capacity was read under this unique restaurant/day lease. Fence the write
+// *after* persistence, inside the same transaction. A takeover either changes
+// the owner or conflicts with this write. Neither can commit a stale booking.
+// Only Mongo operations belong here: the driver can retry the callback.
+async function writeUnderDayLock(lock, write) {
+  if (!lock) return write(null);
+  const result = await mongoose.connection.transaction(async (session) => {
+    const value = await write(session);
+    // A guarded update can miss (e.g. a waitlist candidate changed).
+    // Keep the lease for the next candidate or the caller's finally.
+    if (!value) return null;
+    const fence = await ReservationDayLockModel.updateOne(
+      {
+        restaurant_id: lock.restaurantId,
+        reservationDate: lock.reservationDate,
+        owner: lock.owner,
+        $expr: { $gt: ["$lockedUntil", "$$NOW"] },
+      },
+      { $set: { lockedUntil: null }, $unset: { owner: 1 } },
+      { session },
+    );
+    if (!fence.matchedCount) {
+      throw createReservationRouteError(
+        409,
+        "Le contrôle des disponibilités a expiré. Veuillez réessayer.",
+        "DAY_LOCK_LOST",
+      );
+    }
+    return value;
+  }, { writeConcern: { w: "majority" } });
+  // Release atomically with the reservation. Notifications and Stripe
+  // follow-up must not keep another request waiting.
+  if (result) lock.released = true;
+  // Later saves (customer association, emails) run outside this session.
+  result?.$session(null);
+  return result;
+}
+
+function createBlockingReservation(lock, data) {
+  return writeUnderDayLock(lock, (session) => new ReservationModel(data).save({ session }));
+}
+
 async function releaseReservationDayLock(lock) {
-  if (!lock?.owner || !lock?.restaurantId || !lock?.reservationDate) return;
+  if (lock?.released || !lock?.owner || !lock?.restaurantId || !lock?.reservationDate) return;
 
   await ReservationDayLockModel.updateOne(
     {
@@ -2718,6 +2764,8 @@ async function updateReservationDetailsInternal({
         root !== "customer" &&
         root !== "updatedAt" &&
         root !== "bankHold" &&
+        root !== "pendingExpiresAt" &&
+        root !== "waitlistOffer" &&
         root !== "customerCompanyName" &&
         root !== "arrivedAt" &&
         root !== "arrivalRevision"
@@ -3165,7 +3213,9 @@ async function updateReservationDetailsInternal({
       throw conflict("Opération bancaire en cours. Terminez-la ou reprenez le report initial.");
     }
     if (hasReservationDate) guard.reservationDate = existing.reservationDate;
-    if (touchesGuests) guard.updatedAt = existing.updatedAt ?? null;
+    if (hasNumberOfGuests || hasReservationTime || shouldValidateCoverCapacity) {
+      guard.updatedAt = existing.updatedAt ?? null;
+    }
     let actionUrl = null;
     if (reviewGuarantee) {
       Object.assign(guard, {
@@ -3208,16 +3258,16 @@ async function updateReservationDetailsInternal({
           $inc: { arrivalRevision: 1 },
         }
       : { $set: nextUpdateData };
-    const query = ReservationModel.findOneAndUpdate(
-      guard,
-      update,
-      { new: true, runValidators: true },
-    );
-    if (invalidatesArrival) query.select("+arrivedAt +arrivalRevision");
-    const updatedReservation = await query;
+    const updatedReservation = await writeUnderDayLock(dayLock, (session) => {
+      const query = ReservationModel.findOneAndUpdate(guard, update, {
+        new: true, runValidators: true, session,
+      });
+      if (invalidatesArrival) query.select("+arrivedAt +arrivalRevision");
+      return query;
+    });
 
     if (!updatedReservation) {
-      if ((hasReservationDate || touchesDateTime || touchesGuests) && await ReservationModel.exists({ _id: reservationId, restaurant_id: restaurantId })) {
+      if ((hasReservationDate || hasReservationTime || hasNumberOfGuests || shouldValidateCoverCapacity) && await ReservationModel.exists({ _id: reservationId, restaurant_id: restaurantId })) {
         throw createReservationRouteError(
           409,
           "Réservation ou empreinte modifiée. Vérifiez son état et réessayez le même report.",
@@ -3595,25 +3645,27 @@ async function updateReservationStatusInternal({
     reservation.reminder24hSentAt = reminderFields.reminder24hSentAt;
     reservation.reminder24hLockedAt = reminderFields.reminder24hLockedAt;
 
-    if (ARRIVAL_HISTORY_STATUSES.includes(nextStatus)) {
-      reservation.$where = statusGuard;
-      reservation = await reservation.save().catch((error) => {
-        if (error instanceof mongoose.Error.DocumentNotFoundError) return null;
-        throw error;
-      });
-    } else {
-      await reservation.validate();
-      const changes = reservation.getChanges();
-      reservation = await ReservationModel.findOneAndUpdate(
-        statusGuard,
-        {
-          ...changes,
-          $set: { ...changes.$set, arrivedAt: null },
-          $inc: { ...changes.$inc, arrivalRevision: 1 },
-        },
-        { new: true },
-      ).select("+arrivedAt +arrivalRevision");
-    }
+    reservation = await writeUnderDayLock(dayLock, async (session) => {
+      if (ARRIVAL_HISTORY_STATUSES.includes(nextStatus)) {
+        reservation.$where = statusGuard;
+        return reservation.save({ session }).catch((error) => {
+          if (error instanceof mongoose.Error.DocumentNotFoundError) return null;
+          throw error;
+        });
+      } else {
+        await reservation.validate();
+        const changes = reservation.getChanges();
+        return ReservationModel.findOneAndUpdate(
+          statusGuard,
+          {
+            ...changes,
+            $set: { ...changes.$set, arrivedAt: null },
+            $inc: { ...changes.$inc, arrivalRevision: 1 },
+          },
+          { new: true, session },
+        ).select("+arrivedAt +arrivalRevision");
+      }
+    });
     if (!reservation) {
       throw createReservationRouteError(
         409,
@@ -4233,15 +4285,18 @@ async function triggerWaitlistAutoPromotionForSlot({
         },
       };
 
-      const promotedReservation = await ReservationModel.findOneAndUpdate(
-        {
-          _id: candidate._id,
-          restaurant_id: restaurantId,
-          status: "Waitlist",
-          ...getWaitlistWaitingStateQuery(),
-        },
-        update,
-        { new: true },
+      const promotedReservation = await writeUnderDayLock(dayLock, (session) =>
+        ReservationModel.findOneAndUpdate(
+          {
+            _id: candidate._id,
+            restaurant_id: restaurantId,
+            status: "Waitlist",
+            updatedAt: candidate.updatedAt ?? null,
+            ...getWaitlistWaitingStateQuery(),
+          },
+          update,
+          { new: true, session },
+        ),
       );
 
       if (!promotedReservation) continue;
@@ -4615,30 +4670,46 @@ async function finalizePublicBankHoldReservation({
         )
       : null;
 
-  const finalizedReservation = await ReservationModel.findOneAndUpdate(
-    {
-      _id: reservationId,
-      restaurant_id: reservation.restaurant_id,
-      status: "AwaitingBankHold",
-      [`bankHold.${intentField}`]: intentId,
-      "bankHold.stripeCustomerId": reservation.bankHold.stripeCustomerId,
-      $or: [
-        { "bankHold.expiresAt": null },
-        { "bankHold.expiresAt": { $gt: now } },
-      ],
-    },
-    {
-      $set: {
-        status: finalStatus,
-        pendingExpiresAt,
-        reminder24hDueAt: reminderFields.reminder24hDueAt,
-        reminder24hSentAt: reminderFields.reminder24hSentAt,
-        reminder24hLockedAt: reminderFields.reminder24hLockedAt,
-        ...bankHoldUpdates,
-      },
-    },
-    { new: true },
-  );
+  // An expiring card hold must not regain capacity after another booking
+  // has reused it. Serialize with creations after the external Stripe read.
+  const dayLock = await acquireReservationDayLock({
+    // A validated card can outlive a competing writer. Allow one full lease
+    // to expire before applying the normal contention timeout.
+    waitMs: RESERVATION_DAY_LOCK_HOLD_MS + RESERVATION_DAY_LOCK_WAIT_MS,
+    restaurantId: reservation.restaurant_id,
+    reservationDateUTC: reservation.reservationDate,
+  });
+  let finalizedReservation;
+  try {
+    finalizedReservation = await writeUnderDayLock(dayLock, (session) =>
+      ReservationModel.findOneAndUpdate(
+        {
+          _id: reservationId,
+          restaurant_id: reservation.restaurant_id,
+          status: "AwaitingBankHold",
+          [`bankHold.${intentField}`]: intentId,
+          "bankHold.stripeCustomerId": reservation.bankHold.stripeCustomerId,
+          $or: [
+            { "bankHold.expiresAt": null },
+            { $expr: { $gt: ["$bankHold.expiresAt", "$$NOW"] } },
+          ],
+        },
+        {
+          $set: {
+            status: finalStatus,
+            pendingExpiresAt,
+            reminder24hDueAt: reminderFields.reminder24hDueAt,
+            reminder24hSentAt: reminderFields.reminder24hSentAt,
+            reminder24hLockedAt: reminderFields.reminder24hLockedAt,
+            ...bankHoldUpdates,
+          },
+        },
+        { new: true, session },
+      ),
+    );
+  } finally {
+    await releaseReservationDayLock(dayLock);
+  }
 
   if (!finalizedReservation) {
     const latestReservation = await ReservationModel.findOne({
@@ -5616,6 +5687,8 @@ router.post(
     } catch (error) {
       if (error.code === "BANK_HOLD_CONFLICT")
         return res.status(409).json({ message: error.message });
+      const known = buildReservationRouteErrorResponse(error);
+      if (known) return res.status(known.status).json(known.payload);
       console.error("Error finalizing public bank hold:", error);
       return res.status(500).json({
         message:
@@ -6202,16 +6275,19 @@ router.post("/reservations/waitlist-offers/:token/accept", async (req, res) => {
         });
       }
 
-      const acceptedReservation = await ReservationModel.findOneAndUpdate(
-        {
-          _id: reservation._id,
-          status: "Waitlist",
-          "waitlistOffer.state": "offered",
-          "waitlistOffer.tokenHash": tokenHash,
-          "waitlistOffer.offerExpiresAt": { $gt: now },
-        },
-        { $set: updateSet },
-        { new: true },
+      const acceptedReservation = await writeUnderDayLock(dayLock, (session) =>
+        ReservationModel.findOneAndUpdate(
+          {
+            _id: reservation._id,
+            status: "Waitlist",
+            updatedAt: reservation.updatedAt ?? null,
+            "waitlistOffer.state": "offered",
+            "waitlistOffer.tokenHash": tokenHash,
+            $expr: { $gt: ["$waitlistOffer.offerExpiresAt", "$$NOW"] },
+          },
+          { $set: updateSet },
+          { new: true, session },
+        ),
       );
 
       if (!acceptedReservation) {
@@ -6285,6 +6361,9 @@ router.post("/reservations/waitlist-offers/:token/accept", async (req, res) => {
       await releaseReservationDayLock(dayLock);
     }
   } catch (error) {
+    if (error.code === "DAY_LOCK_LOST") {
+      return res.status(409).json({ code: error.code, message: error.message });
+    }
     if (error?.code === "RESERVATION_DAY_LOCK_TIMEOUT") {
       return res.status(423).json({
         message:
@@ -6639,7 +6718,7 @@ router.post("/restaurants/:id/reservations", validateProvidedReservationStatus, 
       // FLOW NORMAL (sans empreinte bancaire)
       // -------------------------------------------------
       if (!bankHoldPlan.enabled) {
-        const newReservation = await ReservationModel.create({
+        const newReservation = await createBlockingReservation(dayLock, {
           restaurant_id: restaurantId,
           idempotencyKey: reservationData.idempotencyKey || null,
           customerFirstName,
@@ -6773,7 +6852,7 @@ router.post("/restaurants/:id/reservations", validateProvidedReservationStatus, 
         normalizedTime,
       );
 
-      const newReservation = await ReservationModel.create({
+      const newReservation = await createBlockingReservation(dayLock, {
         restaurant_id: restaurantId,
         idempotencyKey: reservationData.idempotencyKey || null,
         customerFirstName,
@@ -6838,6 +6917,9 @@ router.post("/restaurants/:id/reservations", validateProvidedReservationStatus, 
       await releaseReservationDayLock(dayLock);
     }
   } catch (error) {
+    if (error.code === "DAY_LOCK_LOST") {
+      return res.status(409).json({ code: error.code, message: error.message });
+    }
     if (error?.code === "RESERVATION_DAY_LOCK_TIMEOUT") {
       return res.status(423).json({
         message:
@@ -7026,7 +7108,7 @@ router.post(
         // FLOW NORMAL (checkbox décochée ou feature inactive)
         // -------------------------------------------------
         if (!bankHoldPlan.enabled) {
-          const newReservation = await ReservationModel.create({
+          const newReservation = await createBlockingReservation(dayLock, {
             restaurant_id: restaurantId,
             customerFirstName,
             customerCompanyName: reservationData.customerCompanyName || undefined,
@@ -7113,7 +7195,7 @@ router.post(
           normalizedTime,
         );
 
-        const newReservation = await ReservationModel.create({
+        const newReservation = await createBlockingReservation(dayLock, {
           restaurant_id: restaurantId,
           customerFirstName,
           customerCompanyName: reservationData.customerCompanyName || undefined,
@@ -7209,6 +7291,9 @@ router.post(
         await releaseReservationDayLock(dayLock);
       }
     } catch (error) {
+      if (error.code === "DAY_LOCK_LOST") {
+        return res.status(409).json({ code: error.code, message: error.message });
+      }
       if (error?.code === "RESERVATION_DAY_LOCK_TIMEOUT") {
         return res.status(423).json({
           message:
