@@ -275,13 +275,14 @@ test("an open panel follows the live booking in both views, even if the booking 
       react: hooks.react,
       "next-i18next": { useTranslation: () => ({ t }) },
       [cardImport]: Card,
+      "@/components/_shared/reservations/reservation-status.utils": statusUtils,
       "@/components/_shared/reservations/reservations-drawer.component": Drawer,
       "@/components/_shared/_svgs/_index": { CommunitySvg: () => null },
       "@/_assets/utils/reservation-service-time": load("_assets/utils/reservation-service-time.js"),
     }).default;
     const render = (data, filtered = [data]) => hooks.render(() => DayList({
       selectedDay: reservation.reservationDate,
-      activeDayTab: "Confirmed",
+      selectedStatuses: ["Confirmed"],
       dayData: {
         byStatus: { All: [data], Confirmed: filtered },
         reservations: [data],
@@ -365,5 +366,27 @@ test("arrival leaves month categories and their palette unchanged", () => {
     const source = fs.readFileSync(path.join(__dirname, "../src/components", file), "utf8");
     assert.doesNotMatch(source, /arrival|arrivedAt/i);
     assert.match(source, /"Confirmed"\s*\? "#22c55e"/);
+  }
+});
+
+test("day filter preserves service order and follows status updates", () => {
+  const rows = ["Canceled", "Confirmed", "Rejected", "Pending", "Late", "AwaitingBankHold", "Finished"].map(status => ({ status }));
+  const shown = (...keys) => statusUtils.filterDayReservations(rows, keys).map(r => r.status);
+  assert.deepEqual(shown(...statusUtils.RESERVATION_DISPLAY_STATUS_KEYS), rows.map(r => r.status));
+  assert.deepEqual(shown(), []);
+  assert.deepEqual(shown("Pending", "Confirmed"), ["Confirmed", "Pending", "Late", "AwaitingBankHold"]);
+  assert.deepEqual(shown("Pending"), ["Pending", "AwaitingBankHold"]);
+  assert.deepEqual(shown("Rejected", "Finished"), ["Rejected", "Finished"]);
+  assert.deepEqual(shown("Canceled"), ["Canceled"]);
+  rows[3] = { status: "Rejected" };
+  assert.deepEqual(shown("Pending"), ["AwaitingBankHold"]);
+});
+
+test("stored day status preference distinguishes empty, obsolete and invalid selections", () => {
+  const { parseDayStatuses, RESERVATION_DISPLAY_STATUS_KEYS: all } = statusUtils;
+  assert.deepEqual(parseDayStatuses("[]"), []);
+  assert.deepEqual(parseDayStatuses('["Pending","old","Pending"]'), ["Pending"]);
+  for (const raw of [null, "{", "{}", '["old"]', "[false]"]) {
+    assert.deepEqual(parseDayStatuses(raw), all);
   }
 });

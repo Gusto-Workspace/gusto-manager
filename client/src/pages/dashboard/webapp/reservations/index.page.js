@@ -197,6 +197,7 @@ export default function WepAppReservationsPage(props) {
             <NoAvailableComponent dataLoading={restaurantContext.dataLoading} />
           ) : (
             <ListReservationsWebapp
+              userId={user?.id}
               restaurantData={restaurantContext.restaurantData}
               setRestaurantData={restaurantContext.setRestaurantData}
               reservations={restaurantContext.reservationsList}
