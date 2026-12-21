@@ -78,6 +78,8 @@ const {
   buildReservationBankHoldStripeMetadata,
 } = require("../services/reservations/reservation-bank-hold-metadata.service");
 const {
+  getReservationHoursSource,
+  isValidHHmm,
   getCurrentReservationService,
   isPublicReservationBlockedByCurrentService,
 } = require("../services/reservations/reservation-service-closure.service");
@@ -166,9 +168,9 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function isValidHHmm(value) {
-  return /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(value || "").trim());
-}
+const {
+  reconcile, previewOrConflict, conflict: hoursConflict,
+} = require("../services/reservations/reservation-hours-limits.service");
 
 async function canManageRestaurantReservations(user, restaurant) {
   if (!user?.id || !restaurant?._id) return false;
@@ -1711,9 +1713,7 @@ function getReservationDayHours({
 
   const jsDay = normalizedDay.getUTCDay();
   const dayIndex = jsDay === 0 ? 6 : jsDay - 1;
-  const sourceHours = parameters?.same_hours_as_restaurant
-    ? restaurant?.opening_hours
-    : parameters?.reservation_hours;
+  const sourceHours = getReservationHoursSource(restaurant, parameters);
 
   if (!Array.isArray(sourceHours) || !sourceHours[dayIndex]) {
     return null;
@@ -5014,10 +5014,11 @@ async function releaseReservationBankHold({ restaurantId, reservationId }) {
 /* ---------------------------------------------------------
    UPDATE RESTAURANT RESERVATIONS PARAMETERS
 --------------------------------------------------------- */
-router.put(
-  "/restaurants/:id/reservations/parameters",
-  authenticateToken,
-  async (req, res) => {
+const parametersPath = "/restaurants/:id/reservations/parameters";
+router.post(parametersPath + "/preview", authenticateToken, updateReservationParameters);
+router.put(parametersPath, authenticateToken, updateReservationParameters);
+
+async function updateReservationParameters(req, res) {
     const restaurantId = req.params.id;
     const { parameters } = req.body;
 
@@ -5044,6 +5045,16 @@ router.put(
       const existing = restaurant.reservationsSettings?.toObject?.()
         ? restaurant.reservationsSettings.toObject()
         : restaurant.reservationsSettings || {};
+
+      if (req.method === "POST") {
+        const plan = reconcile(restaurant, restaurant.opening_hours, {
+          ...existing,
+          ...parameters,
+          slot_cover_limits: existing.slot_cover_limits,
+        });
+        previewOrConflict(req, res, restaurant, plan);
+        return;
+      }
 
       const nextBankHold =
         Object.prototype.hasOwnProperty.call(parameters, "bank_hold") &&
@@ -5125,9 +5136,16 @@ router.put(
           ? sanitizeReservationSlotCoverLimitsInput(
               parameters.slot_cover_limits,
             )
-          : sanitizeReservationSlotCoverLimitsInput(
-              existing.slot_cover_limits || [],
-            );
+          : existing.slot_cover_limits || [];
+
+      if (Array.isArray(req.body.previousSlotLimits)) {
+        const comparable = limits => sanitizeReservationSlotCoverLimitsInput(limits)
+          .map(({ day, time, maxCovers, active }) => [day, time, maxCovers, active]);
+        if (JSON.stringify(comparable(req.body.previousSlotLimits)) !==
+            JSON.stringify(comparable(existing.slot_cover_limits))) {
+          return res.status(409).json(hoursConflict);
+        }
+      }
 
       const nextTableBlocked =
         Object.prototype.hasOwnProperty.call(
@@ -5222,8 +5240,13 @@ router.put(
         }
       }
 
+      const plan = reconcile(restaurant, restaurant.opening_hours, nextReservationSettings);
+      if (previewOrConflict(req, res, restaurant, plan)) return;
+      nextReservationSettings.slot_cover_limits = plan.limits;
       restaurant.reservationsSettings = nextReservationSettings;
-
+      // Même version que celle lue avant la réconciliation, y compris les anciens documents.
+      restaurant.$where = { __v: restaurant.__v ?? null };
+      restaurant.increment();
       await restaurant.save();
 
       let manualTablesNeedingAssignment = 0;
@@ -5260,6 +5283,9 @@ router.put(
         unassignedReservationsNeedingAssignment,
       });
     } catch (error) {
+      if (["VersionError", "DocumentNotFoundError"].includes(error.name)) {
+        return res.status(409).json(hoursConflict);
+      }
       console.error("Error updating reservation parameters:", error);
       if (Number(error?.statusCode || 0) === 400) {
         return res.status(400).json({
@@ -5271,8 +5297,7 @@ router.put(
       }
       return res.status(500).json({ message: "Internal server error" });
     }
-  },
-);
+}
 
 /* ---------------------------------------------------------
    BLOCKED RANGES: ADD

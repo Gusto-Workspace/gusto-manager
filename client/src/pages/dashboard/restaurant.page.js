@@ -23,8 +23,11 @@ export default function RestaurantPage(props) {
   const { t } = useTranslation("restaurant");
   const { restaurantContext } = useContext(GlobalContext);
 
-  function handleUpdateData(updatedRestaurant) {
+  function handleUpdateData(updatedRestaurant, limitsChanged = false) {
     restaurantContext.setRestaurantData((current) => ({ ...current, ...updatedRestaurant }));
+    if (limitsChanged === true) {
+      restaurantContext.fetchRestaurantData(localStorage.getItem("token"), updatedRestaurant._id);
+    }
   }
 
   let title;

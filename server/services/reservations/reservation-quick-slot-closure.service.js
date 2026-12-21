@@ -91,7 +91,10 @@ function getConfiguredQuickClosureTimes(restaurant, dateInput) {
   const dateKey = normalizeDateKey(dateInput);
   if (!dateKey) return [];
 
-  const dayHours = getReservationDayHours(restaurant, dateKey);
+  return getDayDepartureTimes(getReservationDayHours(restaurant, dateKey), restaurant?.reservationsSettings);
+}
+
+function getDayDepartureTimes(dayHours, settings) {
   if (
     !dayHours ||
     dayHours.isClosed ||
@@ -101,7 +104,7 @@ function getConfiguredQuickClosureTimes(restaurant, dateInput) {
     return [];
   }
 
-  const rawInterval = Number(restaurant?.reservationsSettings?.interval || 30);
+  const rawInterval = Number(settings?.interval || 30);
   const interval =
     Number.isFinite(rawInterval) && rawInterval > 0 ? rawInterval : 30;
   const times = [];
@@ -226,6 +229,7 @@ module.exports = {
   QuickSlotClosureError,
   buildQuickSlotClosureRanges,
   getConfiguredQuickClosureTimes,
+  getDayDepartureTimes,
   isDepartureCoveredByRange,
   normalizeDateKey,
 };

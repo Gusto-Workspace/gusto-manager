@@ -28,6 +28,10 @@ import axios from "axios";
 // COMPONENTS
 import RangesParametersComponent from "../../reservations/parameters/ranges.parameters.component";
 import HoursParametersComponent from "../../reservations/parameters/hours.parameters.component";
+import {
+  buildSlotCoverLimitsPayload, buildSlotCoverLimitsSnapshot,
+  normalizeSlotCoverLimitsForForm, applySavedHours,
+} from "../../reservations/parameters/slot-cover-limits";
 import SlotsParametersComponent from "../../reservations/parameters/slots.parameters.component";
 import AutomationsParametersComponent from "../../reservations/parameters/automations.parameters.component";
 import EmailsParametersComponent from "../../reservations/parameters/emails.parameters.component";
@@ -116,64 +120,6 @@ function areEmailsSectionSnapshotsEqual(left, right) {
   );
 }
 
-function normalizeSlotCoverLimitDay(value) {
-  const day = Math.floor(Number(value));
-  return Number.isInteger(day) && day >= 0 && day <= 6 ? day : null;
-}
-
-function normalizeSlotCoverLimitsForForm(value = []) {
-  if (!Array.isArray(value)) return [];
-
-  return value
-    .map((limit, index) => ({
-      _id: limit?._id,
-      localId: String(limit?._id || `slot-cover-limit-${index}`),
-      day: normalizeSlotCoverLimitDay(limit?.day),
-      time: String(limit?.time || "").slice(0, 5),
-      maxCovers:
-        limit?.maxCovers === 0 || limit?.maxCovers
-          ? String(limit.maxCovers)
-          : "",
-      active: limit?.active !== false,
-    }))
-    .filter((limit) => limit.time || limit.maxCovers);
-}
-
-function buildSlotCoverLimitsPayload(value = []) {
-  if (!Array.isArray(value)) return [];
-
-  const byKey = new Map();
-
-  value.forEach((limit) => {
-    const time = String(limit?.time || "").slice(0, 5);
-    const maxCovers = Math.floor(Number(limit?.maxCovers || 0));
-
-    if (!/^\d{2}:\d{2}$/.test(time) || maxCovers <= 0) return;
-
-    const day = normalizeSlotCoverLimitDay(limit?.day);
-    const key = `${day === null ? "all" : day}|${time}`;
-
-    byKey.set(key, {
-      ...(limit?._id ? { _id: limit._id } : {}),
-      ...(day === null ? {} : { day }),
-      time,
-      maxCovers,
-      active: limit?.active !== false,
-    });
-  });
-
-  return Array.from(byKey.values()).sort((a, b) => {
-    const aDay = Number.isInteger(a.day) ? a.day : 99;
-    const bDay = Number.isInteger(b.day) ? b.day : 99;
-    if (aDay !== bDay) return aDay - bDay;
-    return String(a.time).localeCompare(String(b.time));
-  });
-}
-
-function buildSlotCoverLimitsSnapshot(value = []) {
-  return JSON.stringify(buildSlotCoverLimitsPayload(value));
-}
-
 export default function ParametersReservationComponent(props) {
   const { t } = useTranslation(["reservations", "restaurant"]);
   const { restaurantContext } = useContext(GlobalContext);
@@ -231,6 +177,7 @@ export default function ParametersReservationComponent(props) {
 
   const [reservationHours, setReservationHours] = useState([]);
   const [exceptionalOpenings, setExceptionalOpenings] = useState([]);
+  const [slotError, setSlotError] = useState("");
   const [slotCoverLimits, setSlotCoverLimits] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [manualTablesNeedingAssignment, setManualTablesNeedingAssignment] =
@@ -345,7 +292,7 @@ export default function ParametersReservationComponent(props) {
   // ✅ “Save per section” state
   // -----------------------------
   const initialSnapRef = useRef({
-    hours: null,
+
     slots: null,
     bank_hold: null,
     waitlist: null,
@@ -355,7 +302,7 @@ export default function ParametersReservationComponent(props) {
   });
 
   const [sectionUI, setSectionUI] = useState({
-    hours: { dirty: false, saving: false, saved: false },
+
     slots: { dirty: false, saving: false, saved: false },
     bank_hold: { dirty: false, saving: false, saved: false },
     waitlist: { dirty: false, saving: false, saved: false },
@@ -490,9 +437,6 @@ export default function ParametersReservationComponent(props) {
 
       // Snapshot initial par section (utilisé pour détecter dirty)
       const snap = {
-        hours: {
-          same_hours_as_restaurant: parameters.same_hours_as_restaurant ?? true,
-        },
         slots: {
           auto_accept: parameters.auto_accept ?? true,
           interval: String(parameters.interval ?? "30"),
@@ -544,7 +488,7 @@ export default function ParametersReservationComponent(props) {
 
       // reset UI states
       setSectionUI({
-        hours: { dirty: false, saving: false, saved: false },
+
         slots: { dirty: false, saving: false, saved: false },
         bank_hold: { dirty: false, saving: false, saved: false },
         waitlist: { dirty: false, saving: false, saved: false },
@@ -599,17 +543,6 @@ export default function ParametersReservationComponent(props) {
   );
 
   // Detect dirty per section
-  useEffect(() => {
-    const snap = initialSnapRef.current?.hours;
-    if (!snap) return;
-
-    const next = {
-      same_hours_as_restaurant: Boolean(same_hours_as_restaurant),
-    };
-    markSectionDirty("hours", !shallowEqual(snap, next));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [same_hours_as_restaurant]);
-
   useEffect(() => {
     const snap = initialSnapRef.current?.slots;
     if (!snap) return;
@@ -753,24 +686,6 @@ export default function ParametersReservationComponent(props) {
     sectionUI.smart?.saving,
   ]);
 
-  useEffect(() => {
-    if (isLoading) return;
-    if (!initialSnapRef.current?.hours) return;
-    if (!sectionUI.hours?.dirty) return;
-    if (sectionUI.hours?.saving) return;
-
-    const timer = setTimeout(() => {
-      saveSection("hours");
-    }, 150);
-
-    return () => clearTimeout(timer);
-  }, [
-    isLoading,
-    same_hours_as_restaurant,
-    sectionUI.hours?.dirty,
-    sectionUI.hours?.saving,
-  ]);
-
   const subtitle = t("reservations:buttons.parameters", "Paramètres");
 
   // Pré-remplissage métier si vide
@@ -821,17 +736,9 @@ export default function ParametersReservationComponent(props) {
       // Build partial + merge (safe)
       let partial = {};
 
-      if (sectionKey === "hours") {
-        partial = {
-          same_hours_as_restaurant: Boolean(same_hours_as_restaurant),
-          reservation_hours: Boolean(same_hours_as_restaurant)
-            ? restaurantContext.restaurantData?.opening_hours
-            : reservationHours,
-          exceptional_openings: exceptionalOpenings,
-        };
-      }
 
       if (sectionKey === "slots") {
+        setSlotError("");
         const capacitiesValid = await trigger([
           "max_covers_lunch",
           "max_covers_dinner",
@@ -1005,7 +912,12 @@ export default function ParametersReservationComponent(props) {
 
       const response = await axios.put(
         `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/reservations/parameters`,
-        { parameters: partial },
+        {
+          parameters: partial,
+          ...(sectionKey === "slots" && {
+            previousSlotLimits: JSON.parse(initialSnapRef.current.slots.slot_cover_limits),
+          }),
+        },
         { headers: { Authorization: `Bearer ${token}` } },
       );
 
@@ -1020,11 +932,6 @@ export default function ParametersReservationComponent(props) {
       );
       setUnassignedReservationsNeedingAssignment(unassignedCount);
 
-      if (sectionKey === "hours") {
-        initialSnapRef.current.hours = {
-          same_hours_as_restaurant: Boolean(same_hours_as_restaurant),
-        };
-      }
       if (sectionKey === "slots") {
         initialSnapRef.current.slots = {
           auto_accept: Boolean(auto_accept),
@@ -1126,7 +1033,9 @@ export default function ParametersReservationComponent(props) {
         }
       }
 
-      if (sectionKey === "bank_hold") {
+      if (error.response?.data?.code === "RESERVATION_HOURS_CONFLICT") {
+        setSlotError(error.response.data.message);
+      } else if (sectionKey === "bank_hold") {
         setHoldError(error.response?.data?.message || "Enregistrement impossible.");
       } else {
         console.error("Erreur sauvegarde paramètres réservation :", error);
@@ -1192,11 +1101,13 @@ export default function ParametersReservationComponent(props) {
         {/* --- Bloc: Heures --- */}
         <div id="reservation-parameters-hours" tabIndex={-1}>
           <HoursParametersComponent
-            register={register}
+            onHoursSaved={restaurant => applySavedHours(restaurant, {
+              snapshot: initialSnapRef.current.slots, setSlotCoverLimits,
+              setValue, setReservationHours, setRestaurantData: props.setRestaurantData,
+            })}
             same_hours_as_restaurant={same_hours_as_restaurant}
             restaurantId={props.restaurantData?._id}
             reservationHours={reservationHours}
-            setReservationHours={setReservationHours}
             exceptionalOpenings={exceptionalOpenings}
             setExceptionalOpenings={setExceptionalOpenings}
             setRestaurantData={props.setRestaurantData}
@@ -1209,6 +1120,7 @@ export default function ParametersReservationComponent(props) {
 
         {/* --- Bloc: Créneaux --- */}
         <div id="reservation-parameters-slots" tabIndex={-1}>
+          {slotError && <p role="alert" className="text-sm text-red">{slotError}</p>}
           <SlotsParametersComponent
             register={register}
             watch={watch}
