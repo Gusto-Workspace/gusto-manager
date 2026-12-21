@@ -93,6 +93,7 @@ export default function SlotsParametersComponent({
   onSlotCoverLimitsChange,
 }) {
   const [selectedDay, setSelectedDay] = useState(0);
+  const [exactTime, setExactTime] = useState("");
   const [showPendingDurationInfo, setShowPendingDurationInfo] = useState(false);
 
   const card = "rounded-3xl border border-darkBlue/10 bg-white/70 shadow-sm";
@@ -139,15 +140,26 @@ export default function SlotsParametersComponent({
     [restaurantData, reservationHours, sameHoursAsRestaurant, selectedDay],
   );
 
-  const generatedSlots = useMemo(() => {
-    if (!selectedDayHours) return [];
+  const generatedSlots = sortReservationTimesByServiceOrder([
+    ...(selectedDayHours || []).flatMap(({ open, close }) =>
+      generateReservationTimeOptions(open, close, interval || 30),
+    ),
+    ...safeSlotCoverLimits
+      .filter((limit) => !hasDay(limit) || limit.day === selectedDay)
+      .map((limit) => String(limit?.time || "").slice(0, 5))
+      .filter(Boolean),
+  ]);
 
-    return sortReservationTimesByServiceOrder(
-      selectedDayHours.flatMap(({ open, close }) =>
-        generateReservationTimeOptions(open, close, interval || 30),
-      ),
-    );
-  }, [interval, selectedDayHours]);
+  function addSlot() {
+    if (!exactTime) return;
+    if (!resolveSlotLimit(safeSlotCoverLimits, selectedDay, exactTime).enabled) {
+      handleToggleSlotLimit(selectedDay, exactTime, true);
+    }
+    setExactTime("");
+    requestAnimationFrame(() => {
+      document.getElementById(`slot-max-${selectedDay}-${exactTime}`)?.focus();
+    });
+  }
 
   function updateLimits(nextLimits) {
     onSlotCoverLimitsChange?.(nextLimits);
@@ -582,8 +594,7 @@ export default function SlotsParametersComponent({
                 Capacité max par jour et créneau
               </p>
               <p className="text-xs text-darkBlue/50 mt-1">
-                Sélectionne un jour, puis active une limite directement sur le
-                créneau concerné.
+                Définir une limite ne modifie pas les horaires de réservation.
               </p>
             </div>
 
@@ -597,7 +608,11 @@ export default function SlotsParametersComponent({
               <button
                 key={day.value}
                 type="button"
-                onClick={() => setSelectedDay(day.value)}
+                onClick={() => {
+                  setSelectedDay(day.value);
+                  setExactTime("");
+                }}
+                aria-pressed={selectedDay === day.value}
                 className={[
                   "h-10 rounded-2xl border px-4 text-sm font-semibold transition",
                   selectedDay === day.value
@@ -611,12 +626,35 @@ export default function SlotsParametersComponent({
             ))}
           </div>
 
-          <div className="mt-4 max-h-[360px] overflow-y-auto rounded-2xl border border-darkBlue/10 bg-white/70">
-            {!generatedSlots.length ? (
-              <div className="p-4 text-sm text-darkBlue/55">
-                Aucun créneau disponible pour {selectedDayLabel.toLowerCase()}.
-              </div>
-            ) : (
+          {!selectedDayHours && (
+            <p className="mt-3 text-xs text-darkBlue/60">Fermé habituellement</p>
+          )}
+          <div className="mt-4 flex flex-wrap items-center gap-2 text-sm font-semibold text-darkBlue/70">
+              <input
+                type="time"
+                aria-label="Heure précise"
+                value={exactTime}
+                onChange={(event) => setExactTime(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    addSlot();
+                  }
+                }}
+                className="h-10 rounded-xl border border-darkBlue/10 bg-white px-3"
+              />
+              <button
+                type="button"
+                disabled={!exactTime}
+                onClick={addSlot}
+                className="h-10 rounded-xl bg-blue px-3 text-white disabled:opacity-50"
+              >
+                Ajouter un créneau
+              </button>
+          </div>
+
+          {generatedSlots.length > 0 && (
+            <div key={selectedDay} className="mt-4 max-h-[360px] overflow-y-auto rounded-2xl border border-darkBlue/10 bg-white/70">
               <div className="divide-y divide-darkBlue/10">
                 {generatedSlots.map((time) => {
                   const { effective, enabled, fallback, exact } =
@@ -627,7 +665,7 @@ export default function SlotsParametersComponent({
                   return (
                     <div
                       key={`${selectedDay}-${time}`}
-                      className="grid grid-cols-1 gap-3 p-3 midTablet:grid-cols-[90px_1fr_170px] midTablet:items-center"
+                      className="grid grid-cols-[auto_1fr] items-center gap-2 p-3 midTablet:grid-cols-[90px_1fr_170px]"
                     >
                       <div>
                         <p className="text-base font-semibold text-darkBlue">
@@ -640,7 +678,7 @@ export default function SlotsParametersComponent({
                         )}
                       </div>
 
-                      <label className="inline-flex items-center gap-3 text-sm font-semibold text-darkBlue/70">
+                      <label className="col-span-2 row-start-2 inline-flex cursor-pointer items-center justify-self-start gap-3 text-sm font-semibold text-darkBlue/70 midTablet:col-auto midTablet:row-auto">
                         <input
                           type="checkbox"
                           checked={enabled}
@@ -659,6 +697,8 @@ export default function SlotsParametersComponent({
                       <div className="relative">
                         <input
                           type="number"
+                          id={`slot-max-${selectedDay}-${time}`}
+                          aria-label={`Capacité à ${time}`}
                           min="1"
                           inputMode="numeric"
                           disabled={!enabled}
@@ -686,8 +726,8 @@ export default function SlotsParametersComponent({
                   );
                 })}
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </div>
       {showPendingDurationInfo && (

@@ -8,6 +8,7 @@ import { daysOfWeeksData } from "@/_assets/data/days-of-week.data";
 
 // AXIOS
 import axios from "axios";
+import { previewHours, removalWarning, hoursError } from "./hours-preview";
 
 // ICONS
 import { Edit, Loader2, Plus, Save, X } from "lucide-react";
@@ -160,34 +161,65 @@ export default function HoursRestaurantComponent(props) {
     (date) => date >= getLocalDateKey(),
   );
 
-  // Enregistrement
-  async function handleSave() {
-    // Nettoyage : on supprime les créneaux vides
-    const cleanedHours = localHours.map((dayHour) => {
-      const filteredHours = dayHour.hours.filter(
-        (hour) => hour.open !== "" || hour.close !== "",
-      );
-      const isClosed = filteredHours.length === 0 ? true : dayHour.isClosed;
-      return {
-        ...dayHour,
-        hours: filteredHours.length > 0 ? filteredHours : [],
-        isClosed,
-      };
-    });
+  const [preview, setPreview] = useState(null);
+  const [saveError, setSaveError] = useState("");
+  const openingUrl = `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${props.restaurantId}/opening_hours`;
+  // L'éditeur à emporter réutilise le formulaire sans prévisualisation des réservations.
+  const previewUrl = props.reservations ? props.previewUrl : openingUrl;
+  const cleanedHours = localHours.map((dayHour) => {
+    const filteredHours = dayHour.hours.filter(
+      (hour) => hour.open !== "" || hour.close !== "",
+    );
+    const isClosed = filteredHours.length === 0 ? true : dayHour.isClosed;
+    return {
+      ...dayHour,
+      hours: filteredHours.length > 0 ? filteredHours : [],
+      isClosed,
+    };
+  });
 
+  const previewBody = JSON.stringify(props.reservations
+    ? { previousHours: props.reservationHours || [], parameters: { same_hours_as_restaurant: false, reservation_hours: cleanedHours } }
+    : { previousHours: props.openingHours || [], openingHours: cleanedHours });
+  const plan = preview?.body === previewBody && preview.url === previewUrl ? preview : null;
+  const checking = Boolean(previewUrl && !plan?.ready);
+
+  useEffect(() => {
+    setSaveError("");
+    setPreview(null);
+    if (!editing || !previewUrl) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const data = await previewHours(previewUrl, JSON.parse(previewBody), controller.signal);
+        if (!controller.signal.aborted) {
+          setPreview({ ...data, body: previewBody, url: previewUrl, ready: true });
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) setSaveError(hoursError(error));
+      }
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [editing, previewBody, previewUrl]);
+
+  async function handleSave() {
+    if (checking) return;
     if (props.reservations) {
       // Sauvegarde immédiate côté back via le parent
       try {
         setSaving(true);
         if (typeof props.onSaveReservationHours === "function") {
-          await props.onSaveReservationHours(cleanedHours);
+          await props.onSaveReservationHours(cleanedHours, plan?.version);
         } else if (typeof props.onChange === "function") {
           // fallback possible pour compatibilité
           props.onChange({ hours: cleanedHours });
         }
         setEditing(false);
       } catch (e) {
-        // Erreur déjà loguée par le parent
+        setSaveError(hoursError(e));
       } finally {
         setSaving(false);
       }
@@ -200,9 +232,10 @@ export default function HoursRestaurantComponent(props) {
     try {
       setSaving(true);
       const res = await axios.put(
-        `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${props.restaurantId}/opening_hours`,
+        openingUrl,
         {
           openingHours: cleanedHours,
+          hoursVersion: plan.version,
           exceptionalClosures: localExceptionalClosures,
         },
         {
@@ -211,10 +244,10 @@ export default function HoursRestaurantComponent(props) {
           },
         },
       );
-      props.handleUpdateData?.(res.data.restaurant);
+      props.handleUpdateData?.(res.data.restaurant, plan.removed > 0);
       setEditing(false);
     } catch (error) {
-      console.error("Erreur lors de la mise à jour des horaires :", error);
+      setSaveError(hoursError(error));
     } finally {
       setSaving(false);
     }
@@ -281,7 +314,8 @@ export default function HoursRestaurantComponent(props) {
           <button
             type="button"
             onClick={editing ? handleSave : handleToggleEdit}
-            disabled={saving}
+            aria-label={editing ? "Enregistrer les horaires" : "Modifier les horaires"}
+            disabled={saving || (editing && checking)}
             className={[
               actionBtnBase,
               editing ? actionBtnPrimary : actionBtnPrimary,
@@ -314,6 +348,12 @@ export default function HoursRestaurantComponent(props) {
         </div>
       </div>
 
+      {editing && plan?.removed > 0 && (
+        <p role="status" className="rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          {removalWarning}
+        </p>
+      )}
+      {editing && saveError && <p role="alert" className="text-sm text-red">{saveError}</p>}
       <hr className="opacity-10" />
 
       <ul className="mt-1 flex flex-col gap-3">

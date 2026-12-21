@@ -211,6 +211,8 @@ function isPublicReservationBlockedByCurrentService({
 }
 
 module.exports = {
+  getReservationHoursSource,
+  isValidHHmm,
   buildPublicReservationServiceBlockedRange,
   getCurrentReservationService,
   getReservationServiceClosureState,

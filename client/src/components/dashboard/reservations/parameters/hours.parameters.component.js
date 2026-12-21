@@ -1,3 +1,6 @@
+import { useState } from "react";
+import { previewHours, removalWarning, hoursError } from "../../restaurant/hours-preview";
+
 // AXIOS
 import axios from "axios";
 
@@ -9,14 +12,12 @@ import HoursRestaurantComponent from "../../restaurant/hours.restaurant.componen
 import ExceptionalOpeningsRestaurantComponent from "../../restaurant/exceptional-openings.restaurant.component";
 
 export default function HoursParametersComponent({
-  // RHF
-  register,
+  onHoursSaved,
   same_hours_as_restaurant,
 
   // Data
   restaurantId,
   reservationHours,
-  setReservationHours,
   exceptionalOpenings,
   setExceptionalOpenings,
   setRestaurantData,
@@ -44,30 +45,36 @@ export default function HoursParametersComponent({
   const toggleDotOn = "translate-x-7";
   const toggleDotOff = "translate-x-1";
 
-  function onReservationHoursChange(data) {
-    setReservationHours?.(data.hours);
+  const [pending, setPending] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const url = `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/reservations/parameters`;
+  const useRestaurant = pending?.same ?? same_hours_as_restaurant;
+
+  async function saveHours(parameters, hoursVersion) {
+    const response = await axios.put(url, { parameters, hoursVersion }, {
+      headers: { Authorization: "Bearer " + localStorage.getItem("token") },
+    });
+    onHoursSaved(response.data.restaurant);
   }
 
-  async function saveReservationHoursImmediate(newHours) {
+  async function changeSource(same, preview = null) {
+    setPending(null);
+    setError("");
+    if (same === same_hours_as_restaurant) return;
+    setBusy(true);
     try {
-      const token = localStorage.getItem("token");
-      if (!restaurantId) return;
-
-      const response = await axios.put(
-        `${process.env.NEXT_PUBLIC_API_URL}/restaurants/${restaurantId}/reservations/parameters`,
-        {
-          parameters: {
-            same_hours_as_restaurant: false,
-            reservation_hours: newHours,
-          },
-        },
-        { headers: { Authorization: `Bearer ${token}` } },
-      );
-
-      setRestaurantData?.(response.data.restaurant);
-      setReservationHours?.(newHours);
+      const parameters = { same_hours_as_restaurant: same };
+      const plan = preview || await previewHours(url, { parameters });
+      if (!preview && plan.removed) {
+        setPending({ same, plan });
+        return;
+      }
+      await saveHours(parameters, plan.version);
     } catch (e) {
-      console.error("Erreur sauvegarde heures de réservation :", e);
+      setError(hoursError(e));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -82,7 +89,7 @@ export default function HoursParametersComponent({
             </p>
 
             <p className={hint}>
-              {same_hours_as_restaurant
+              {useRestaurant
                 ? "Utilise les horaires du restaurant."
                 : "Définis des horaires spécifiques aux réservations."}
             </p>
@@ -93,19 +100,22 @@ export default function HoursParametersComponent({
               <span
                 className={[
                   toggleBase,
-                  same_hours_as_restaurant ? toggleOn : toggleOff,
+                  useRestaurant ? toggleOn : toggleOff,
                 ].join(" ")}
               >
                 <input
                   type="checkbox"
                   className="sr-only"
                   id="same_hours_as_restaurant"
-                  {...register("same_hours_as_restaurant")}
+                  aria-label="Utiliser les horaires du restaurant"
+                  checked={Boolean(useRestaurant)}
+                  disabled={busy}
+                  onChange={event => changeSource(event.target.checked)}
                 />
                 <span
                   className={[
                     toggleDot,
-                    same_hours_as_restaurant ? toggleDotOn : toggleDotOff,
+                    useRestaurant ? toggleDotOn : toggleDotOff,
                   ].join(" ")}
                 />
               </span>
@@ -113,7 +123,17 @@ export default function HoursParametersComponent({
           </div>
         </div>
 
-        {!same_hours_as_restaurant && (
+        {error && <p role="alert" className="mt-3 text-sm text-red">{error}</p>}
+        {pending && (
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <p role="status" className="text-sm text-amber-800">{removalWarning}</p>
+            <button type="button" className="rounded-xl bg-darkBlue px-3 py-2 text-sm text-white"
+              onClick={() => changeSource(pending.same, pending.plan)}>
+              Enregistrer
+            </button>
+          </div>
+        )}
+        {!same_hours_as_restaurant && !pending && !busy && (
           <>
             <div className={divider} />
             <HoursRestaurantComponent
@@ -122,8 +142,10 @@ export default function HoursParametersComponent({
               closeEditing={closeEditing}
               reservations
               reservationHours={reservationHours}
-              onChange={onReservationHoursChange}
-              onSaveReservationHours={saveReservationHoursImmediate}
+              previewUrl={url}
+              onSaveReservationHours={(hours, version) =>
+                saveHours({ same_hours_as_restaurant: false, reservation_hours: hours }, version)
+              }
             />
           </>
         )}
