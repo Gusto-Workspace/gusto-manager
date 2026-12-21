@@ -237,6 +237,45 @@ test("bank hold programmé ne crée un SMS qu'après le statut Confirmed", async
   }
 });
 
+test("changement pendant Stripe : annulation sans envoi ni consommation de crédits", async () => {
+  for (const status of ["Canceled", "Pending", "Rejected", "Expired", "Waitlist", null]) {
+    let booking = reservation();
+    const venue = restaurant();
+    const job = jobFor(booking, venue);
+    const usage = usageModel({ consumedCredits: 100, reservedCredits: 2 });
+    const before = { ...usage.state };
+    let sends = 0;
+    let reports = 0;
+    await processClaimedJob(job, {
+      ...processDependencies({
+        restaurantValue: venue,
+        policy: frenchPolicy(),
+        usage,
+        provider: { async send() { sends += 1; return { providerMessageId: "mock" }; } },
+        reportUsage: async () => { reports += 1; },
+      }),
+      reservationModel: { async findById(id) {
+        assert.equal(id, job.reservationId);
+        return booking;
+      } },
+      async getBillingContext() {
+        booking = status ? reservation({ status }) : null;
+        return BILLING;
+      },
+    });
+    assert.equal(sends, 0, String(status));
+    assert.equal(reports, 0);
+    assert.equal(job.status, "cancelled");
+    assert.ok(job.cancelledAt);
+    assert.equal(job.skipReason, status ? "reservation_not_confirmed" : "reservation_not_found");
+    assert.equal(job.usageState, "released");
+    assert.deepEqual(usage.state, before);
+    assert.equal(job.lockedAt, null);
+    assert.equal(job.lockExpiresAt, null);
+    assert.ok(!job.providerSubmissionStartedAt);
+  }
+});
+
 test("matrice d'éligibilité: seul Confirmed planifie un rappel", async () => {
   const statuses = [
     "Confirmed",
