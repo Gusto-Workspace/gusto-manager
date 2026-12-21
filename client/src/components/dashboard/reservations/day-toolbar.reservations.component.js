@@ -1,3 +1,4 @@
+import DayStatusFilter from "@/components/_shared/reservations/day-status-filter";
 import CatalogHeaderDashboardComponent from "../_shared/catalog-header.dashboard.component";
 import {
   ChevronDown,
@@ -6,7 +7,6 @@ import {
   Search,
   LayoutGrid,
   X,
-  Filter,
   Users,
   PinOff,
   Printer,
@@ -122,9 +122,6 @@ export default function DayToolbarReservationsComponent(props) {
           )}
         </div>
 
-        <label className="sr-only" htmlFor="day-status-select">
-          {t("list.status.filter", "Filtrer par statut")}
-        </label>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative flex items-center gap-2 bg-white border border-darkBlue/10 rounded-2xl py-2 pl-3 pr-8 shadow-sm">
             <Users className="size-4 text-darkBlue/40" />
@@ -150,25 +147,12 @@ export default function DayToolbarReservationsComponent(props) {
             <ChevronDown className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-darkBlue/45" />
           </div>
 
-          <div className="flex items-center gap-2 bg-white border border-darkBlue/10 rounded-2xl px-3 py-2 shadow-sm">
-            <Filter className="size-4 text-darkBlue/40" />
-
-            <select
-              id="day-status-select"
-              value={props.activeDayTab}
-              onChange={(e) => props.setActiveDayTab(e.target.value)}
-              className="bg-white outline-none text-sm text-darkBlue w-full"
-            >
-              {props.dayStatusTabs.map((s) => (
-                <option key={s} value={s}>
-                  {s === "All"
-                    ? "Statut : tous"
-                    : `Statut : ${props.statusTranslations[s]}`}{" "}
-                  ({props.dayData.counts[s] || 0})
-                </option>
-              ))}
-            </select>
-          </div>
+          <DayStatusFilter
+            selected={props.selectedStatuses}
+            onChange={props.setSelectedStatuses}
+            labels={props.statusTranslations}
+            counts={props.dayData.counts}
+          />
 
           <button
             type="button"

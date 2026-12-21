@@ -83,6 +83,7 @@ export default function ReservationsPage(props) {
               />
             ) : (
               <ListReservationsComponent
+                userId={user?.id}
                 restaurantData={restaurantContext.restaurantData}
                 setRestaurantData={restaurantContext.setRestaurantData}
                 reservations={restaurantContext.reservationsList}

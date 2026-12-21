@@ -111,3 +111,23 @@ export function createReservationDisplayStatusBuckets() {
     Rejected: [],
   };
 }
+
+export function filterDayReservations(rows, selectedStatuses) {
+  if (selectedStatuses.length === RESERVATION_DISPLAY_STATUS_KEYS.length) return rows;
+  return rows.filter(({ status }) =>
+    selectedStatuses.includes(getReservationDisplayStatus(status)),
+  );
+}
+
+export function parseDayStatuses(raw) {
+  const all = RESERVATION_DISPLAY_STATUS_KEYS;
+  try {
+    const saved = JSON.parse(raw);
+    if (!Array.isArray(saved)) return all;
+    if (!saved.length) return [];
+    const valid = all.filter((key) => saved.includes(key));
+    return valid.length ? valid : all;
+  } catch {
+    return all;
+  }
+}

@@ -1,3 +1,4 @@
+import { useDayStatuses } from "@/components/_shared/reservations/day-status-filter";
 import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { flushSync } from "react-dom";
 import { useRouter } from "next/router";
@@ -68,7 +69,10 @@ export default function ListReservationsWebapp(props) {
   const currentMonth = props.currentMonth || uncontrolledCurrentMonth;
   const setCurrentMonth = props.setCurrentMonth || setUncontrolledCurrentMonth;
   const [selectedDay, setSelectedDay] = useState(null);
-  const [activeDayTab, setActiveDayTab] = useState("All");
+  const [selectedStatuses, setSelectedStatuses] = useDayStatuses(
+    props.restaurantData?._id,
+    props.userId,
+  );
   const [minSeatsFilter, setMinSeatsFilter] = useState(0);
   const [printMode, setPrintMode] = useState("day");
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
@@ -237,7 +241,7 @@ export default function ListReservationsWebapp(props) {
     delete nextQuery.notificationId;
 
     setSelectedDay(null);
-    setActiveDayTab("All");
+
 
     router.replace(
       {
@@ -301,7 +305,7 @@ export default function ListReservationsWebapp(props) {
         0,
       ),
     );
-    setActiveDayTab("All");
+
   }, [focusedReservationId, activeReservations, setCurrentMonth]);
 
   useEffect(() => {
@@ -843,7 +847,6 @@ export default function ListReservationsWebapp(props) {
               searchTerm={searchTerm}
               setSelectedDay={setSelectedDay}
               selectedDay={selectedDay}
-              setActiveDayTab={setActiveDayTab}
               statusList={calendarStatusList}
               disableDayClick={disableDayClick}
               isKeyboardOpen={isKeyboardOpen}
@@ -863,9 +866,8 @@ export default function ListReservationsWebapp(props) {
             setSearchTerm={setSearchTerm}
             calendarSearchRef={calendarSearchRef}
             keepFocus={keepFocus}
-            activeDayTab={activeDayTab}
-            setActiveDayTab={setActiveDayTab}
-            dayStatusTabs={dayStatusTabs}
+            selectedStatuses={selectedStatuses}
+            setSelectedStatuses={setSelectedStatuses}
             statusTranslations={statusTranslations}
             dayData={dayData}
             daySearchRef={daySearchRef}
@@ -905,7 +907,7 @@ export default function ListReservationsWebapp(props) {
                 <DayListReservationsWebapp
                   selectedDay={selectedDay}
                   dayData={dayData}
-                  activeDayTab={activeDayTab}
+                  selectedStatuses={selectedStatuses}
                   handleEditClick={handleEditClick}
                   openModalForAction={openModalForAction}
                   applyReservationUpdate={props.applyReservationUpdate}

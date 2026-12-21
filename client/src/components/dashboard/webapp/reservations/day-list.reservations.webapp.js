@@ -1,3 +1,4 @@
+import { filterDayReservations } from "@/components/_shared/reservations/reservation-status.utils";
 // I18N
 import { useTranslation } from "next-i18next";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -25,13 +26,13 @@ export default function DayListReservationsWebapp(props) {
   const [actionError, setActionError] = useState("");
   const autoOpenedReservationRef = useRef(null);
 
-  const list = useMemo(
-    () => props?.dayData?.byStatus?.[props.activeDayTab] || [],
-    [props.activeDayTab, props?.dayData?.byStatus],
-  );
   const allReservationsOfDay = useMemo(
     () => props?.dayData?.byStatus?.All || [],
     [props?.dayData?.byStatus],
+  );
+  const list = useMemo(
+    () => filterDayReservations(allReservationsOfDay, props.selectedStatuses),
+    [allReservationsOfDay, props.selectedStatuses],
   );
 
   const openDetails = (reservation) => {

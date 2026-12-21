@@ -57,6 +57,9 @@
   },
   "list": {
     "status": {
+      "allStatuses": "All statuses",
+      "none": "No status",
+      "multiple": "{{count}} statuses",
       "pending": "Pending",
       "confirmed": "Confirmed",
       "late": "Late",

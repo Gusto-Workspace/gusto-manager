@@ -261,6 +261,66 @@ test("PUT reservation status avec Mongoose et MongoDB", {
     });
   }
 
+  await t.test("report Pending, plafonds, capacité et expiration réelle par le cron", async (t) => {
+    const { buildReservationDateTime } = require("../../services/reservations/reservation-service-time.service");
+    const lifecycle = require("../../services/cron-job/reservation-lifecycle.service");
+    const day = new Date(+fixture.reservationDate + 9 * 86400000);
+    const tomorrow = new Date(+day + 86400000);
+    const at = (time, date = day) => buildReservationDateTime(date, time);
+    const configure = unlimited => Restaurant.updateOne({ _id: id }, { $set: {
+      "reservationsSettings.auto_accept": false,
+      "reservationsSettings.pending_duration_unlimited": unlimited,
+      "reservationsSettings.pending_duration_minutes": 120,
+      "reservationsSettings.slot_cover_limits": [{ time: "21:30", maxCovers: 1, active: true }],
+    } });
+    const pending = (pendingExpiresAt, createdAt) => Reservation.create({
+      ...fixture, reservationDate: day, status: "Pending", pendingExpiresAt,
+      createdAt,
+    });
+    const move = async (record, changes, deadline, expected = 200) => {
+      const response = await fetch(base + "/" + record._id, {
+        method: "PUT", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify(changes),
+      });
+      assert.equal(response.status, expected, await response.text());
+      const stored = await Reservation.findById(record._id);
+      assert.equal(stored.status, "Pending");
+      assert.deepEqual(stored.pendingExpiresAt, deadline);
+      assert.equal(stored.reservationTime, expected === 200 ? changes.reservationTime ?? record.reservationTime : record.reservationTime);
+      assert.deepEqual(stored.reservationDate, expected === 200 ? changes.reservationDate ?? record.reservationDate : record.reservationDate);
+      return stored;
+    };
+
+    await configure(false);
+    const fixed = await pending(at("20:00"), at("19:00"));
+    await move(fixed, { reservationTime: "21:30" }, at("20:00"), 409);
+    const later = await move(fixed, { reservationTime: "21:00", reservationDate: tomorrow }, at("21:00"));
+    const earlier = await move(later, { reservationDate: day, reservationTime: "19:30" }, at("19:30"));
+    assert.equal((await update(earlier, "Confirmed")).status, 200);
+    const short = await pending(at("19:45"));
+    await move(short, { reservationDate: tomorrow }, at("19:45"));
+    const { createReservationManageToken } = require("../../services/reservations/reservation-manage-token.service");
+    const response = await fetch(new URL("/reservations/" + short._id, base), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "x-reservation-manage-token": createReservationManageToken(short._id) },
+      body: JSON.stringify({ reservationTime: "20:30" }),
+    });
+    assert.equal(response.status, 200, await response.text());
+    assert.deepEqual((await Reservation.findById(short._id)).pendingExpiresAt, at("19:45"));
+    await configure(true);
+    const legacy = await move(await pending(null), { reservationTime: "20:30" }, null);
+    await move(await pending(at("19:45")), { reservationTime: "20:00" }, at("19:45"));
+    const record = await pending(at("20:00"));
+    await move(record, { reservationTime: "20:30" }, at("20:30"));
+    t.mock.timers.enable({ apis: ["Date"], now: +at("20:00") });
+    await lifecycle();
+    assert.equal((await Reservation.findById(record._id)).status, "Pending");
+    t.mock.timers.setTime(+at("20:30"));
+    await lifecycle();
+    assert.equal((await Reservation.findById(record._id)).status, "Expired");
+    assert.equal((await Reservation.findById(legacy._id)).status, "Expired");
+  });
+
   await t.test("une erreur de validation ne devient pas un conflit", async (t) => {
     const record = await Reservation.create({ ...fixture, status: "Pending" });
     await Reservation.collection.updateOne({ _id: record._id }, { $unset: { numberOfGuests: 1 } });

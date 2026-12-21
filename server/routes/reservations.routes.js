@@ -2953,14 +2953,33 @@ async function updateReservationDetailsInternal({
   if (channel === "public") {
     const autoAccept = Boolean(parameters.auto_accept);
     nextUpdateData.status = autoAccept ? "Confirmed" : "Pending";
-    nextUpdateData.pendingExpiresAt = autoAccept
-      ? null
-      : computePendingExpiresAt(
-          restaurantLean,
-          null,
-          candidateDate,
-          candidateTime,
-        );
+    if (autoAccept) {
+      nextUpdateData.pendingExpiresAt = null;
+    } else if (existing.status !== "Pending") {
+      nextUpdateData.pendingExpiresAt = computePendingExpiresAt(
+        restaurantLean, null, candidateDate, candidateTime,
+      );
+    }
+  }
+
+  if (
+    touchesDateTime &&
+    existing.status === "Pending" &&
+    nextUpdateData.status !== "Confirmed" &&
+    existing.pendingExpiresAt
+  ) {
+    // Une échéance antérieure au repas est déjà connue. Seul l'ancien
+    // plafond peut masquer le délai initial, à reconstruire sans le renouveler.
+    const previousStart = buildReservationDateTime(existingDate, existingTime);
+    const wasCapped = existing.pendingExpiresAt.getTime() === previousStart?.getTime();
+    nextUpdateData.pendingExpiresAt =
+      wasCapped && (existing.createdAt || parameters.pending_duration_unlimited === true)
+        ? computePendingExpiresAt(
+            restaurantLean, existing.createdAt, candidateDate, candidateTime,
+          )
+        : capPendingReservationDeadline(
+            existing.pendingExpiresAt, candidateDate, candidateTime,
+          );
   }
 
   const statusExplicit = Object.prototype.hasOwnProperty.call(

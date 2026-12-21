@@ -58,6 +58,9 @@
   },
   "list": {
     "status": {
+      "allStatuses": "Tous les statuts",
+      "none": "Aucun statut",
+      "multiple": "{{count}} statuts",
       "pending": "En attente",
       "confirmed": "Confirmées",
       "late": "En retard",

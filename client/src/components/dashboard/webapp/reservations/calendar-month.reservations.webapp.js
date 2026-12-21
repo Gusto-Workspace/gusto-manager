@@ -59,7 +59,6 @@ export default function CalendarMonthReservationsWebapp(props) {
                   { shallow: true },
                 );
 
-                props.setActiveDayTab("All");
               }}
               className={`relative p-1 midTablet:p-2 rounded-md midTablet:rounded-xl text-left transition ${baseInMonth}${selectedOutline}`}
               aria-label={`Ouvrir le ${d.date.toLocaleDateString("fr-FR")}`}

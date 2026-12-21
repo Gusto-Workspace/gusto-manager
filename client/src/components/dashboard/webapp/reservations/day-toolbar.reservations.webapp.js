@@ -1,3 +1,4 @@
+import DayStatusFilter from "@/components/_shared/reservations/day-status-filter";
 import {
   ChevronDown,
   ChevronLeft,
@@ -133,25 +134,14 @@ export default function DayHeaderReservationsWebapp(props) {
             )}
           </div>
 
-          <label className="sr-only" htmlFor="day-status-select-mobile">
-            {t("list.status.filter", "Filtrer par statut")}
-          </label>
 
-          <select
-            id="day-status-select-mobile"
-            value={props.activeDayTab}
-            onChange={(e) => props.setActiveDayTab(e.target.value)}
-            className="h-11 w-full rounded-2xl border border-darkBlue/10 bg-white/70 px-3 text-sm text-darkBlue outline-none focus:border-darkBlue/10 focus:outline-none focus:ring-0"
-          >
-            {props.dayStatusTabs.map((s) => (
-              <option key={s} value={s}>
-                {s === "All"
-                  ? "Statut : tous"
-                  : `Statut : ${props.statusTranslations[s]}`}{" "}
-                ({props.dayData.counts[s] || 0})
-              </option>
-            ))}
-          </select>
+          <DayStatusFilter
+            selected={props.selectedStatuses}
+            onChange={props.setSelectedStatuses}
+            labels={props.statusTranslations}
+            counts={props.dayData.counts}
+            mobile
+          />
 
           <div className="relative flex h-11 min-w-0 items-center gap-1 rounded-2xl border border-darkBlue/10 bg-white/70 py-2 pl-2 pr-7">
             <Users className="size-4 shrink-0 text-darkBlue/40" />
