@@ -646,6 +646,20 @@ async function processClaimedJob(
       String(latestSettings?.enabledAt || "") !== String(enabledAt || "") ||
       (isTakeAway && !latestSettings.events?.[job.type.slice(10)]?.enabled))
     return skipJob(job, "module_disabled", usagePeriodModel);
+  // The reservation may have changed during billing and credit reservation.
+  if (!isTakeAway) {
+    const latestReservation = await reservationModel.findById(job.reservationId, "status");
+    if (latestReservation?.status !== "Confirmed") {
+      await releaseUsage(job, usagePeriodModel);
+      job.status = "cancelled";
+      job.cancelledAt = new Date();
+      job.skipReason = latestReservation ? "reservation_not_confirmed" : "reservation_not_found";
+      job.lockedAt = null;
+      job.lockExpiresAt = null;
+      await job.save();
+      return;
+    }
+  }
   job.providerSubmissionStartedAt = new Date();
   // Mongoose includes $where in the atomic save filter. A pending job cancelled
   // after the last module read must not subsequently start provider submission.
