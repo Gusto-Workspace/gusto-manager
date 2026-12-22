@@ -8,6 +8,7 @@ import axios from "axios";
 import { jwtDecode } from "jwt-decode";
 import { createAuthenticatedEventSource } from "@/_assets/utils/authenticated-events";
 import { mergeReservationArrival } from "@/_assets/utils/reservation-arrival";
+import { applyGiftRefund } from "@/_assets/utils/gift-card-refund.mjs";
 import { isTakeAwayOrderVisible } from "@/_assets/utils/take-away-visibility";
 import useAccountProfile from "./use-account-profile";
 import useMenuList from "./use-menu-list";
@@ -1476,6 +1477,10 @@ export default function RestaurantContext() {
               reservationsSettings: payload.reservationsSettings,
             };
           });
+        }
+
+        if (payload.type === "giftcard_refunded" || payload.type === "giftcard_refund_pending") {
+          setRestaurantData((prev) => applyGiftRefund(prev, payload));
         }
 
         if (payload.type === "giftcard_purchased" && payload.purchase) {

@@ -33,8 +33,7 @@ const {
   extractReservationSnapshotFromStripeMetadata,
 } = require("../services/reservations/reservation-bank-hold-metadata.service");
 
-// SSE
-const { broadcastToRestaurant } = require("../services/shared/sse-bus.service");
+const { requestGiftRefund } = require("../services/gift-cards/gift-card-refund.service");
 
 function buildFullName(firstName, lastName) {
   return `${String(firstName || "").trim()} ${String(lastName || "").trim()}`.trim();
@@ -207,6 +206,8 @@ function buildGiftPurchaseMap(purchases = []) {
       description: String(purchase?.description || "").trim(),
       purchaseCode: String(purchase?.purchaseCode || "").trim(),
       validUntil: purchase?.validUntil || null,
+      refundPending: purchase.refundPending === true,
+      refundedAt: purchase.refundedAt,
       giftCardStatus: String(purchase?.status || "").trim(),
       beneficiaryFirstName: String(purchase?.beneficiaryFirstName || "").trim(),
       beneficiaryLastName: String(purchase?.beneficiaryLastName || "").trim(),
@@ -763,6 +764,10 @@ function formatChargeForDashboard({
 
     return {
       ...commonPayload,
+      refundPending: Boolean(giftPurchase?.refundPending),
+      refunded: !giftPurchase?.refundPending && Boolean(giftPurchase?.refundedAt || charge.refunded),
+      refundedAt: giftPurchase?.refundPending ? null :
+        giftPurchase?.refundedAt ? Math.floor(new Date(giftPurchase.refundedAt).getTime() / 1000) : commonPayload.refundedAt,
       type: "gift_card_purchase",
       customer: buyerName || fallbackCustomerLabel,
       purchaseCode: giftPurchase?.purchaseCode || "",
@@ -1584,8 +1589,12 @@ router.post(
         decryptApiKey(restaurant.stripeSecretKey),
       );
 
-      const charge = await stripeInstance.charges.retrieve(paymentId);
+      const charge = await stripeInstance.charges.retrieve(paymentId, { expand: ["payment_intent"] });
       const paymentIntentId = getStripePaymentIntentId(charge?.payment_intent);
+      const sourceRestaurant = getStripeMetadataValue(charge, "restaurantId");
+      if (sourceRestaurant && sourceRestaurant !== String(id)) {
+        return res.status(403).json({ success: false, message: "Paiement hors établissement." });
+      }
       if (await isTakeAwayRefundTarget(charge)) {
         return res.status(409).json({
           message:
@@ -1598,48 +1607,31 @@ router.post(
       const refundedGiftPurchase =
         giftPurchaseByPaymentIntent.get(paymentIntentId) || null;
 
-      // On crée le remboursement via Stripe
-      const refund = await stripeInstance.refunds.create({
-        charge: paymentId,
-      });
-
-      if (refundedGiftPurchase) {
-        // 🔁 MAJ stats Stripe cartes cadeaux
-        if (!restaurant.giftCardSold) {
-          restaurant.giftCardSold = { totalSold: 0, totalRefunded: 0 };
-        }
-        if (restaurant.giftCardSold.totalSold > 0) {
-          restaurant.giftCardSold.totalSold -= 1;
-        }
-        restaurant.giftCardSold.totalRefunded += 1;
-      }
-
-      if (refundedGiftPurchase) {
-        // 🔔 SSE: remboursement effectué + stats à jour
-        await restaurant.save();
-
-        broadcastToRestaurant(String(restaurant._id), {
-          type: "giftcard_refunded",
-          paymentId,
-          giftCardStats: restaurant.giftCardSold,
+      if (refundedGiftPurchase || getStripeTransactionType(charge)==="gift_card") {
+        const input={restaurantId:id, paymentIntentId, chargeId:paymentId, stripe:stripeInstance};
+        const {refund,result}=await requestGiftRefund(input);
+        return res.json({
+          success:result.state==="full"||result.state==="pending",
+          transactionType:"gift_card_purchase",
+          refunded:result.state==="full",
+          refundPending:result.state==="pending",
+          refundedAt:result.refundedAt ? Math.floor(result.refundedAt.getTime()/1000):null,
+          refund,
         });
       }
-
+      const refund = await stripeInstance.refunds.create({ charge: paymentId });
       return res.status(200).json({
         success: true,
         message: "Remboursement effectué avec succès",
-        transactionType: refundedGiftPurchase
-          ? "gift_card_purchase"
-          : "bank_hold_capture",
+        transactionType: "bank_hold_capture",
         refundedAt: refund?.created || null,
         refund,
       });
     } catch (error) {
-      console.error("Erreur lors du remboursement :", error);
-      return res.status(500).json({
+      console.error("Erreur lors du remboursement :", error?.code);
+      return res.status(error?.status === 409 ? 409 : 500).json({
         success: false,
-        message: "Erreur interne lors du remboursement",
-        error: error?.message || error,
+        message: "Remboursement non confirmé. Vérifiez la transaction.",
       });
     }
   },

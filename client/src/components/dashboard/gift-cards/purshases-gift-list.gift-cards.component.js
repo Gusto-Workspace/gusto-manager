@@ -4,6 +4,7 @@ import { useRouter } from "next/router";
 import axios from "axios";
 // CONTEXT
 import { GlobalContext } from "@/contexts/global.context";
+import { giftRefundLabel } from "@/_assets/utils/gift-card-refund.mjs";
 // I18N
 import { useTranslation } from "next-i18next";
 // SVG
@@ -28,7 +29,10 @@ export default function PurchasesGiftListComponent() {
     restaurantContext.restaurantData?.purchasesGiftCards || [];
 
   const [searchTerm, setSearchTerm] = useState("");
-  const [selectedPurchase, setSelectedPurchase] = useState(null);
+  const [selectedId, setSelectedId] = useState(null);
+  const selectedPurchase = selectedId
+    ? purchasesGiftCards.find((purchase) => purchase._id === selectedId)
+    : null;
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const autoOpenedPurchaseRef = useRef(null);
@@ -126,7 +130,7 @@ export default function PurchasesGiftListComponent() {
   const handleSearchChange = (e) => setSearchTerm(e.target.value);
 
   function openDetails(purchase) {
-    setSelectedPurchase(purchase);
+    setSelectedId(purchase._id);
     setDetailsOpen(true);
   }
 
@@ -134,7 +138,7 @@ export default function PurchasesGiftListComponent() {
     const scrollY = typeof window !== "undefined" ? window.scrollY || 0 : 0;
 
     setDetailsOpen(false);
-    setSelectedPurchase(null);
+    setSelectedId(null);
 
     if (!router.isReady || !focusedPurchaseId) return;
 
@@ -303,6 +307,9 @@ export default function PurchasesGiftListComponent() {
                                     <CreditCard className="size-3.5 opacity-50" />
                                     {purchase?.value ?? 0}€
                                   </span>
+                                  {giftRefundLabel(purchase) && (
+                                    <span className={metaPill}>{giftRefundLabel(purchase)}</span>
+                                  )}
 
                                   <span className={metaPill}>
                                     <Hash className="size-3.5 opacity-50" />

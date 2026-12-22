@@ -37,6 +37,12 @@ function formatCurrency(amount, currency = "eur") {
 }
 
 function getStatus(payment, t) {
+  if (payment?.refundPending) {
+    return {
+      label: "Remboursement en attente",
+      cls: "bg-[#f973161a] text-[#c2410c] border-none",
+    };
+  }
   if (payment?.refunded) {
     return {
       label: t("payments.refunded"),
@@ -129,7 +135,7 @@ export default function PaymentsDashboardComponent(props) {
   }
 
   async function handleConfirmRefund() {
-    if (!refundTarget) return;
+    if (!refundTarget || refundTarget.refunded || refundTarget.refundPending) return;
 
     try {
       setRefundLoading(true);
@@ -268,7 +274,7 @@ export default function PaymentsDashboardComponent(props) {
         }
       />
 
-      {refundTarget && (
+      {refundTarget && !refundTarget.refunded && !refundTarget.refundPending && (
         <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/40 px-4">
           <div className="flex w-full max-w-[520px] flex-col gap-5 rounded-2xl border border-darkBlue/10 bg-white/95 px-6 py-5 shadow-[0_18px_45px_rgba(19,30,54,0.20)]">
             <div className="text-center">

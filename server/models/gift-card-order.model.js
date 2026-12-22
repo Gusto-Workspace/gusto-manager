@@ -152,6 +152,10 @@ const giftCardOrderSchema = new mongoose.Schema(
       notification: { type: fulfillmentStepSchema, default: () => ({}) },
       crm: { type: fulfillmentStepSchema, default: () => ({}) },
     },
+    // La correction de réception ne modifie ni le snapshot ni les données CRM.
+    deliveryEmail: String,
+    resendLockedAt: Date,
+    lastResentAt: Date,
     paidAt: { type: Date, default: null },
     finalizedAt: { type: Date, default: null },
     expiresAt: { type: Date, required: true, index: true },
