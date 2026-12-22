@@ -121,7 +121,7 @@ test("le frontend formate le suivi et retient un seul événement selon le statu
     value: "attempted-at",
   });
   assert.equal(getSmsJobTracking({ status: "uncertain" }), null);
-  assert.match(monitoringSource, />Suivi</);
+  assert.match(monitoringSource, /label: "Suivi"/);
   assert.match(monitoringSource, /getSmsJobTracking\(job\)/);
 });
 

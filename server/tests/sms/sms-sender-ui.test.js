@@ -7,7 +7,7 @@ const clientRoot = resolve(__dirname, "../../../client/src/components/dashboard"
 
 test("l'admin propose la vérification smsmode sans approbation manuelle", () => {
   const source = readFileSync(
-    resolve(clientRoot, "admin/sms/sms-monitoring.admin.component.js"),
+    resolve(clientRoot, "admin/sms/sms-technical.admin.component.js"),
     "utf8",
   );
 
