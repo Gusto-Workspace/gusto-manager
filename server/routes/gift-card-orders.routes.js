@@ -42,6 +42,23 @@ function handleError(req, res, error) {
 
 router.use("/gift-card-orders", verifyServiceSignature);
 
+const { syncRefund } = require("../services/gift-cards/gift-card-refund.service");
+
+router.post("/gift-card-orders/refund-event", async (req, res) => {
+  const { restaurantId, paymentIntentId, chargeId, stripeAccountId, livemode, eventId } = req.body || {};
+  if (![restaurantId, paymentIntentId, chargeId, stripeAccountId, eventId].every(value=>typeof value==="string") ||
+    !/^[a-f0-9]{24}$/i.test(restaurantId) || !/^acct_[a-zA-Z0-9]+$/.test(stripeAccountId) ||
+    !/^ch_[a-zA-Z0-9]+$/.test(chargeId) || !/^evt_[a-zA-Z0-9]+$/.test(eventId) || typeof livemode !== "boolean") {
+    return res.status(400).json({error:"Événement invalide."});
+  }
+  try {
+    await syncRefund({restaurantId,paymentIntentId,chargeId,stripeAccountId,livemode});
+    return res.json({received:true});
+  } catch(error) {
+    return res.status(error.status===409?409:503).json({error:"Synchronisation du remboursement impossible."});
+  }
+});
+
 router.post("/gift-card-orders/checkout", async (req, res) => {
   try {
     const order = await createGiftCardOrder(req.body || {});

@@ -8,8 +8,7 @@ const { sendGiftCardPurchaseEmail } = require("./gift-card-mailer.service");
 const { upsertCustomer, onGiftPurchased } = require("../customers/customers.service");
 
 const STEPS = ["email", "notification", "crm"];
-const MAX_ATTEMPTS = 8;
-const LOCK_MAX_AGE_MS = 10 * 60 * 1000;
+const { MAX_ATTEMPTS, LOCK_MAX_AGE_MS, deliveryBlock, checkBeforeSend } = require("./gift-card-email");
 const scheduledOrderIds = new Set();
 
 function cleanError(error) {
@@ -83,9 +82,12 @@ async function getPurchase(order) {
 
 async function sendEmail(order) {
   const purchase = await getPurchase(order);
+  const block = deliveryBlock(purchase, order);
+  if (block) return block === "refund_pending" ? "defer" : "skipped";
   const response = await sendGiftCardPurchaseEmail({
+    beforeSend: () => checkBeforeSend(order),
     restaurant: order.restaurantSnapshot,
-    purchase,
+    purchase: { ...purchase, sendEmail: order.deliveryEmail || purchase.sendEmail },
     message: purchase.message,
     hidePrice: purchase.hidePrice,
     fallbackImageUrl: order.fallbackImageUrl,
@@ -96,6 +98,8 @@ async function sendEmail(order) {
       Number(order.fulfillment?.email?.attempts || 0) >= MAX_ATTEMPTS,
   });
 
+  if (response?.reason === "refund_pending") return "defer";
+  if (response?.reason === "ineligible") return "skipped";
   if (response?.skipped && response.reason !== "invalid_email") {
     throw new Error(`Envoi email indisponible (${response.reason}).`);
   }
@@ -239,7 +243,20 @@ async function processGiftCardOrder(orderId) {
     if (!claimed) continue;
     try {
       const status = await executeStep(claimed.order, step);
-      await completeStep(orderId, step, claimed.lockToken, status);
+      if (step === "email" && status === "defer") {
+        // La mise en attente ne consomme aucune tentative de livraison.
+        await GiftCardOrderModel.updateOne(
+          { _id: orderId, "fulfillment.email.lockToken": claimed.lockToken },
+          { $inc: { "fulfillment.email.attempts": -1 }, $set: {
+            "fulfillment.email.status": "failed",
+            "fulfillment.email.nextRetryAt": new Date(Date.now() + 60000),
+            "fulfillment.email.lockedAt": null,
+            "fulfillment.email.lockToken": "",
+          } },
+        );
+      } else {
+        await completeStep(orderId, step, claimed.lockToken, status);
+      }
     } catch (error) {
       await failStep(claimed.order, step, claimed.lockToken, error);
     }

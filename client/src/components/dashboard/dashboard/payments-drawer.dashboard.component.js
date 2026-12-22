@@ -84,6 +84,12 @@ function getTransactionTypeUi(transaction, t) {
 }
 
 function getPaymentStatusUi(transaction, t) {
+  if (transaction?.refundPending) {
+    return {
+      label: "Remboursement en attente",
+      cls: "bg-[#f973161a] text-[#c2410c] border-none",
+    };
+  }
   if (transaction?.refunded) {
     return {
       label: t("payments.refunded"),
@@ -285,6 +291,7 @@ export default function PaymentsDrawerDashboardComponent({
   const canRefund =
     Boolean(transaction) &&
     !transaction?.refunded &&
+    !transaction?.refundPending &&
     transaction?.status === "succeeded" &&
     transaction?.type !== "take_away_order" &&
     !refundLoading;

@@ -7,6 +7,19 @@ const streamifier = require("streamifier");
 // MODELS
 const RestaurantModel = require("../models/restaurant.model");
 const authenticateToken = require("../middleware/authentificate-token");
+const { authorizeRestaurantAccess } = require("../middleware/authorize-restaurant-access");
+const { handleDelivery } = require("../services/gift-cards/gift-card-delivery.service");
+
+for (const method of ["get", "patch", "post"]) {
+  router[method](
+    "/restaurants/:restaurantId/purchases/:purchaseId/delivery",
+    authenticateToken,
+    authorizeRestaurantAccess({ requiredOption: "gift_card" }),
+    (req, res) => handleDelivery(req, res).catch(() =>
+      res.status(500).json({ message: "Opération indisponible. Rouvrez la carte pour vérifier son état." }),
+    ),
+  );
+}
 
 const {
   getGiftCardAutoHiddenYearForVisibility,
@@ -500,6 +513,8 @@ router.delete("/restaurants/:id/gifts/:giftId", async (req, res) => {
 // UPDATE GIFT CARD STATUS TO USED
 router.put(
   "/restaurants/:restaurantId/purchases/:purchaseId/use",
+  authenticateToken,
+  authorizeRestaurantAccess({ requiredOption: "gift_card" }),
   async (req, res) => {
     const { restaurantId, purchaseId } = req.params;
 
@@ -508,10 +523,13 @@ router.put(
       const restaurant = await RestaurantModel.findOneAndUpdate(
         {
           _id: restaurantId,
+          "options.gift_card": true,
           purchasesGiftCards: {
             $elemMatch: {
               _id: purchaseId,
               status: { $ne: "Archived" },
+              refundedAt: null,
+              refundPending: { $ne: true },
             },
           },
         },
@@ -543,6 +561,8 @@ router.put(
 // UPDATE GIFT CARD STATUS TO VALID
 router.put(
   "/restaurants/:restaurantId/purchases/:purchaseId/validate",
+  authenticateToken,
+  authorizeRestaurantAccess({ requiredOption: "gift_card" }),
   async (req, res) => {
     const { restaurantId, purchaseId } = req.params;
 
@@ -551,10 +571,13 @@ router.put(
       const restaurant = await RestaurantModel.findOneAndUpdate(
         {
           _id: restaurantId,
+          "options.gift_card": true,
           purchasesGiftCards: {
             $elemMatch: {
               _id: purchaseId,
               status: { $ne: "Archived" },
+              refundedAt: null,
+              refundPending: { $ne: true },
             },
           },
         },
@@ -585,6 +608,8 @@ router.put(
 // A paid purchase must remain stored so its Stripe transaction stays auditable.
 router.delete(
   "/restaurants/:restaurantId/purchases/:purchaseId/delete",
+  authenticateToken,
+  authorizeRestaurantAccess({ requiredOption: "gift_card" }),
   async (req, res) => {
     const { restaurantId, purchaseId } = req.params;
 
@@ -592,6 +617,7 @@ router.delete(
       const restaurant = await RestaurantModel.findOneAndUpdate(
         {
           _id: restaurantId,
+          "options.gift_card": true,
           "purchasesGiftCards._id": purchaseId,
         },
         {

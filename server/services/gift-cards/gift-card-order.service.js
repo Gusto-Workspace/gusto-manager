@@ -52,7 +52,14 @@ function cleanString(value, maxLength) {
     .slice(0, maxLength);
 }
 
+const { normalizeEmail } = require("./gift-card-email");
+
 function sanitizeCustomerData(input = {}) {
+  // Les anciens sites signés ne transmettent pas encore la confirmation.
+  if (Object.hasOwn(input, "confirmEmail") &&
+      (!normalizeEmail(input.sendEmail) || normalizeEmail(input.sendEmail) !== normalizeEmail(input.confirmEmail))) {
+    throw new GiftCardOrderError("INVALID_CUSTOMER_DATA", "Vérifiez les deux adresses email.");
+  }
   const customerData = {
     beneficiaryFirstName: cleanString(input.beneficiaryFirstName, 160),
     beneficiaryLastName: cleanString(input.beneficiaryLastName, 80),

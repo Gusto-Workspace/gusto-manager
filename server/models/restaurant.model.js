@@ -657,6 +657,8 @@ const giftCardPurchaseSchema = new mongoose.Schema({
     default: "Valid",
   },
   useDate: { type: Date },
+  refundedAt: Date,
+  refundPending: Boolean,
   beneficiaryFirstName: { type: String, required: true },
   beneficiaryLastName: { type: String, default: "" },
   sender: { type: String },

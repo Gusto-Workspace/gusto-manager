@@ -427,6 +427,7 @@ async function sendGiftCardPurchaseEmail({
   hidePrice,
   fallbackImageUrl,
   idempotencyKey,
+  beforeSend,
   allowImageFallback = true,
 }) {
   if (!looksLikeEmail(purchase?.sendEmail)) {
@@ -471,6 +472,8 @@ async function sendGiftCardPurchaseEmail({
       : {}),
   };
 
+  const reason = await beforeSend?.();
+  if (reason) return { skipped: true, reason };
   return apiInstance.sendTransacEmail(email);
 }
 

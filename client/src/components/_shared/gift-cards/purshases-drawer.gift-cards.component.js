@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   X,
-  Mail,
   User,
   Calendar,
   CreditCard,
   Hash,
   Archive,
 } from "lucide-react";
+
+import PurchaseDelivery from "./purchase-delivery.gift-cards.component";
+import { giftRefundLabel } from "@/_assets/utils/gift-card-refund.mjs";
 
 const CLOSE_MS = 160;
 
@@ -132,17 +134,25 @@ export default function BottomSheetPurchasesComponent({
   }, [open]);
 
   const status = purchase?.status || null;
+  const refundLabel = giftRefundLabel(purchase);
 
   // ✅ statut au singulier (FR)
   const statusLabelSingular = useMemo(() => {
+    if (refundLabel) return refundLabel;
     if (status === "Valid") return "Valide";
     if (status === "Used") return "Utilisée";
     if (status === "Expired") return "Expirée";
     if (status === "Archived") return "Archivée";
     return status || "-";
-  }, [status]);
+  }, [status, refundLabel]);
 
   const statusUi = useMemo(() => {
+    if (purchase?.refundPending) {
+      return {
+        cls: "bg-[#f973161a] text-[#c2410c] border-[#f9731633]",
+        label: statusLabelSingular,
+      };
+    }
     if (status === "Valid")
       return {
         cls: "bg-green/10 text-green border-green/25",
@@ -167,7 +177,7 @@ export default function BottomSheetPurchasesComponent({
       cls: "bg-darkBlue/5 text-darkBlue/70 border-darkBlue/20",
       label: statusLabelSingular,
     };
-  }, [status, statusLabelSingular]);
+  }, [status, statusLabelSingular, purchase?.refundPending]);
 
   const createdDate = useMemo(() => getCreatedDate(purchase), [purchase]);
 
@@ -179,7 +189,7 @@ export default function BottomSheetPurchasesComponent({
   }, [purchase]);
 
   const primaryAction = useMemo(() => {
-    if (!purchase) return null;
+    if (!purchase || purchase.refundPending) return null;
     if (status === "Valid" || status === "Expired")
       return { type: "Used", label: "Carte utilisée" };
     if (status === "Used")
@@ -403,17 +413,21 @@ export default function BottomSheetPurchasesComponent({
             </div>
 
             <div className="flex items-start gap-2 text-sm text-darkBlue/80">
-              <Mail className="size-4 mt-0.5 text-darkBlue/40" />
-              <p className="min-w-0 truncate">{purchase?.sendEmail || "-"}</p>
-            </div>
-
-            <div className="flex items-start gap-2 text-sm text-darkBlue/80">
               <Calendar className="size-4 mt-0.5 text-darkBlue/40" />
               <p className="min-w-0">
                 {t("labels.orderedDay")} :{" "}
                 {createdDate ? createdDate.toLocaleDateString("fr-FR") : "-"}
               </p>
             </div>
+
+            {status === "Archived" && purchase.refundedAt && (
+              <div className="flex items-start gap-2 text-sm text-darkBlue/80">
+                <Calendar className="size-4 mt-0.5 text-darkBlue/40" />
+                <p className="min-w-0">
+                  Remboursée le : {new Date(purchase.refundedAt).toLocaleDateString("fr-FR", { timeZone: "Europe/Paris" })}
+                </p>
+              </div>
+            )}
 
             {purchase?.description?.trim?.() ? (
               <div className="pt-2">
@@ -440,6 +454,14 @@ export default function BottomSheetPurchasesComponent({
               </p>
             ) : null}
           </div>
+
+          {open && purchase?._id && (
+            <PurchaseDelivery
+              key={`${purchase._id}-${status}-${refundLabel}`}
+              purchaseId={purchase._id}
+              blocked={status !== "Valid" || !!refundLabel}
+            />
+          )}
 
           {/* Actions */}
           {primaryAction || status !== "Archived" ? (

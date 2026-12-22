@@ -376,18 +376,38 @@ export default function DashboardComponent(props) {
     if (!props.dataLoading && restaurantId) fetchMonthlyVisits();
   }, [props.dataLoading, restaurantId, fetchMonthlyVisits]);
 
-  // ---- Fonction appelée quand un paiement est remboursé avec succès ----
+  // Les confirmations et annulations peuvent arriver après la réponse HTTP.
+  const giftPurchases = props.restaurantData?.purchasesGiftCards;
+  useEffect(() => {
+    if (!giftPurchases?.length) return;
+    const cards = new Map(giftPurchases.map((card) => [card._id, card]));
+    setPayments((list) => list.map((payment) => {
+      const card = cards.get(payment.giftPurchase?.purchaseId);
+      if (!card || payment.refunded) return payment;
+      if (card.refundedAt) {
+        return { ...payment, refunded: true, refundPending: false, refundedAt: card.refundedAt };
+      }
+      if (typeof card.refundPending === "boolean" && card.refundPending !== payment.refundPending) {
+        return { ...payment, refundPending: card.refundPending };
+      }
+      return payment;
+    }));
+  }, [giftPurchases]);
+
   function handleRefundSuccess(paymentId, refundData = {}) {
+    const refundPending = refundData.refundPending === true;
+    const refunded = !refundPending && (refundData.refunded ?? true);
     const refundedAt =
       refundData?.refundedAt ?? refundData?.refund?.created ?? null;
 
     setPayments((prevPayments) =>
       prevPayments.map((p) =>
-        p.id === paymentId
+        p.id === paymentId && !p.refunded
           ? {
               ...p,
-              refunded: true,
-              refundedAt,
+              refunded,
+              refundPending,
+              refundedAt: refunded ? refundedAt : null,
             }
           : p,
       ),
