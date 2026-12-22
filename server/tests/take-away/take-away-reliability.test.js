@@ -17,11 +17,32 @@ const TakeAwayOrderModel = require("../../models/take-away-order.model");
 const NotificationModel = require("../../models/notification.model");
 const {
   cleanupCompletedTakeAwayOrders,
+  getTakeAwayCalendar,
   listImportableSourceItems,
   markCatalogSourcesDeleted,
   mergeTakeAwaySettingsInput,
   upsertCatalogItemFromSource,
 } = require("../../services/take-away/take-away.service");
+
+test("take-away calendar uses the active schedule and exceptional closures", () => {
+  const restaurant = {
+    opening_hours: [{ hours: [{ open: "12:00", close: "14:00" }] }],
+    takeAwaySettings: {
+      same_hours_as_restaurant: true,
+      blockedDates: ["2027-01-04", "2027-01-04"],
+      slots: [
+        { isClosed: true, slots: [{ start: "12:00", end: "14:00" }] },
+        { slots: [{ start: "19:00", end: "21:00" }] },
+        { slots: [{ start: "14:00", end: "12:00" }] },
+      ],
+    },
+  };
+  assert.deepEqual(getTakeAwayCalendar(restaurant), {
+    openWeekdays: [1], blockedDates: ["2027-01-04"],
+  });
+  restaurant.takeAwaySettings.same_hours_as_restaurant = false;
+  assert.deepEqual(getTakeAwayCalendar(restaurant).openWeekdays, [2]);
+});
 const { onTakeAwayOrderCreated } = require("../../services/customers/customers.service");
 const {
   createAndBroadcastNotification,

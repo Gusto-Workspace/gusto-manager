@@ -24,6 +24,7 @@ const {
   upsertCatalogItemFromSource,
   createCustomCatalogItem,
   getAvailableSlots,
+  getTakeAwayCalendar,
   createTakeAwayOrder,
   createOrderPaymentIntent,
   confirmOrderPayment,
@@ -281,6 +282,7 @@ router.get(
 
       return res.status(200).json({
         settings: {
+          calendar: getTakeAwayCalendar(restaurant),
           pickupEnabled: settings.pickupEnabled !== false,
           deliveryEnabled: settings.deliveryEnabled === true,
           paymentPolicy: settings.paymentPolicy || "on_site",
