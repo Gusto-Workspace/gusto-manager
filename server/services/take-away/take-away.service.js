@@ -839,9 +839,8 @@ function createCustomCatalogItem(restaurant, input) {
   return restaurant.takeAwayCatalog[restaurant.takeAwayCatalog.length - 1];
 }
 
-function getDaySchedule(restaurant, date) {
+function getDaySchedule(restaurant, dayIndex) {
   const settings = getSettings(restaurant);
-  const dayIndex = getDayIndex(date);
 
   if (settings.same_hours_as_restaurant) {
     const dayHours = Array.isArray(restaurant.opening_hours)
@@ -867,10 +866,23 @@ function getDaySchedule(restaurant, date) {
   return { ranges: customDay.slots || [] };
 }
 
+function getTakeAwayCalendar(restaurant) {
+  const openWeekdays = [];
+  for (let index = 0; index < 7; index++) {
+    const schedule = getDaySchedule(restaurant, index);
+    if (schedule?.ranges.some((range) => {
+      const start = minutesFromHHmm(range.start);
+      const end = minutesFromHHmm(range.end);
+      return start !== null && end !== null && start < end;
+    })) openWeekdays.push(index + 1);
+  }
+  return { openWeekdays, blockedDates: getBlockedTakeAwayDates(getSettings(restaurant)) };
+}
+
 function generateSlotsForDate(restaurant, dateKey) {
   const date = parseDateKey(dateKey);
   if (!date) return [];
-  const schedule = getDaySchedule(restaurant, date);
+  const schedule = getDaySchedule(restaurant, getDayIndex(date));
   if (!schedule) return [];
 
   const slots = [];
@@ -3404,6 +3416,7 @@ async function loadRestaurantForTakeAway(restaurantId, session) {
 }
 
 module.exports = {
+  getTakeAwayCalendar,
   deleteRestaurantOrder,
   ACTIVE_ORDER_STATUSES,
   TAKE_AWAY_STRIPE_EVENT_TYPES,
