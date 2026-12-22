@@ -3343,8 +3343,21 @@ async function replayPendingTakeAwayEffects() {
           },
         ],
       },
-      { pendingCrmNextStatus: { $nin: ["", null] } },
-      { pendingCrmAdjustmentIds: { $exists: true, $ne: [] } },
+      {
+        $or: [
+          { pendingCrmNextStatus: { $nin: ["", null] } },
+          { pendingCrmAdjustmentIds: { $exists: true, $ne: [] } },
+        ],
+        // Keep the pending markers in case payment is reconciled later.
+        // Without CRM activation these effects cannot run. Email retries stay independent.
+        $nor: [{
+          securityVersion: 1,
+          crmRecordedAt: null,
+          paymentMethod: "online",
+          paymentStatus: { $nin: ["paid", "refunded"] },
+          status: { $in: ["canceled", "rejected"] },
+        }],
+      },
       { pendingCustomerEmailEvents: { $exists: true, $ne: [] } },
     ],
   })

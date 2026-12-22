@@ -1,7 +1,7 @@
 const cron = require("node-cron");
 const ReservationModel = require("../../models/reservation.model");
 const RestaurantModel = require("../../models/restaurant.model");
-const { sendReservationEmail } = require("../reservations/reservations-mailer.service");
+const { looksLikeEmail, sendReservationEmail } = require("../reservations/reservations-mailer.service");
 
 const LOCK_MAX_AGE_MS = 10 * 60 * 1000;
 const BATCH_SIZE = 50;
@@ -62,19 +62,26 @@ async function releaseReminderLock(reservationId) {
 async function runReservationReminder24h() {
   const now = new Date();
 
-  const candidates = await ReservationModel.find({
+  const candidates = ReservationModel.find({
     status: "Confirmed",
     reminder24hSentAt: null,
     reminder24hDueAt: { $ne: null, $lte: now },
     customerEmail: { $exists: true, $ne: "" },
   })
     .sort({ reminder24hDueAt: 1 })
-    .limit(BATCH_SIZE);
+    .select("customerEmail")
+    .lean()
+    .cursor({ batchSize: BATCH_SIZE });
 
-  if (!candidates.length) return;
-
-  for (const candidate of candidates) {
-    const locked = await lockReservationForReminder(candidate._id);
+  // An invalid address can be corrected later. It must not occupy a delivery slot.
+  const eligible = [];
+  for await (const candidate of candidates) {
+    if (!looksLikeEmail(candidate.customerEmail)) continue;
+    eligible.push(candidate._id);
+    if (eligible.length === BATCH_SIZE) break;
+  }
+  for (const id of eligible) {
+    const locked = await lockReservationForReminder(id);
     if (!locked) continue;
 
     try {

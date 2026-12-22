@@ -447,27 +447,22 @@ async function runReservationLifecycleCron() {
 
     const deletionGroups =
       groupRestaurantsByDeletionMinutes(lifecycleRestaurants);
-    const dueByStatus = new Map(
-      Object.keys(TERMINAL_STATUS_DATE_FIELDS).map((status) => [status, []]),
-    );
-
-    for (const [deletionMinutes, restaurantIds] of deletionGroups) {
-      const cutoff = new Date(now.getTime() - deletionMinutes * 60 * 1000);
-
-      for (const [status, dateField] of Object.entries(
-        TERMINAL_STATUS_DATE_FIELDS,
-      )) {
-        const dueReservations = await ReservationModel.find({
-          restaurant_id: { $in: restaurantIds },
-          status,
-          [dateField]: { $lte: cutoff },
-          $nor: [{ expirationEmailQueuedAt: { $ne: null }, expirationEmailSentAt: null, expirationEmailStatus: { $in: ["pending", "processing", null] } }],
-        }).select(
-          `_id restaurant_id customerFirstName customerLastName customerEmail customerPhone numberOfGuests reservationDate reservationTime status ${dateField} bankHold updatedAt`,
-        );
-
-        dueByStatus.get(status).push(...dueReservations);
-      }
+    const dueByStatus = new Map();
+    for (const [status, dateField] of Object.entries(TERMINAL_STATUS_DATE_FIELDS)) {
+      if (!deletionGroups.size) break;
+      // Bind each cutoff to its own restaurants and retain the per-status partial index.
+      const ranges = Array.from(deletionGroups, ([minutes, ids]) => ({
+        restaurant_id: { $in: ids },
+        [dateField]: { $lte: new Date(now.getTime() - minutes * 60 * 1000) },
+      }));
+      const due = await ReservationModel.find({
+        status,
+        ...(ranges.length === 1 ? ranges[0] : { $or: ranges }),
+        $nor: [{ expirationEmailQueuedAt: { $ne: null }, expirationEmailSentAt: null, expirationEmailStatus: { $in: ["pending", "processing", null] } }],
+      }).select(
+        `_id restaurant_id customerFirstName customerLastName customerEmail customerPhone numberOfGuests reservationDate reservationTime status ${dateField} bankHold updatedAt`,
+      );
+      dueByStatus.set(status, due);
     }
 
     let firstDeletionError;

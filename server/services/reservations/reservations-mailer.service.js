@@ -702,6 +702,7 @@ async function sendRestaurantNewPublicReservationEmail({
 }
 
 module.exports = {
+  looksLikeEmail,
   RESERVATION_EMAIL_TEMPLATE_DEFINITIONS,
   sendReservationEmail,
   sendRestaurantNewPublicReservationEmail,
