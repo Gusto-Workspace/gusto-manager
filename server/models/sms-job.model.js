@@ -75,4 +75,7 @@ smsJobSchema.index({ takeAwayOrderId: 1, eventId: 1 }, {
 });
 smsJobSchema.index({ status: 1, scheduledAt: 1, nextAttemptAt: 1 });
 
+// Stable reverse chronological pagination in the admin SMS list.
+smsJobSchema.index({ createdAt: -1, _id: -1 });
+
 module.exports = mongoose.model("SmsJob", smsJobSchema);

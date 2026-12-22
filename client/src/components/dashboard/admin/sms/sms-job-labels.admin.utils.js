@@ -1,4 +1,4 @@
-const JOB_STATUS_LABELS = {
+export const JOB_STATUS_LABELS = {
   scheduled: "Programmé",
   processing: "En cours",
   uncertain: "À vérifier",
@@ -129,6 +129,12 @@ export function getSmsJobTracking(job = {}) {
     case "scheduled":
       return { label: "Programmé", value: job.scheduledAt };
     case "processing":
+      if (job.sentAt || job.acceptedAt)
+        return { label: "Envoyé", value: job.sentAt || job.acceptedAt };
+      return {
+        label: "En cours",
+        value: job.processingStartedAt || job.providerSubmissionStartedAt,
+      };
     case "accepted":
       return { label: "Envoyé", value: job.sentAt || job.acceptedAt };
     case "delivered":

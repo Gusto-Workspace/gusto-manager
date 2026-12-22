@@ -189,21 +189,327 @@ function serializeAdminSmsJob(job = {}) {
   };
 }
 
-router.get("/admin/sms/jobs", authenticateAdmin, async (req, res) => {
-  const query = {};
-  if (req.query.status) query.status = req.query.status;
-  if (req.query.restaurantId) query.restaurantId = req.query.restaurantId;
-  if (req.query.module === "take_away") query.type = /^take_away_/;
-  if (req.query.module === "reservations") query.type = "reservation_reminder";
-  if (req.query.type) query.type = String(req.query.type);
-  const jobs = await SmsJobModel.find(query).sort({ createdAt: -1 }).limit(200).select("restaurantId reservationId takeAwayOrderId type eventId eventSnapshot.orderNumber status skipReason failureCode failureReason destinationCountry billingCredits stripeUsageState stripeUsageFirstAttemptAt providerMessageId scheduledAt providerSubmissionStartedAt sentAt acceptedAt deliveredAt failedAt cancelledAt skippedAt createdAt").lean();
-  const enrichedJobs = await withRestaurantNames(jobs);
-  return res.json({ jobs: enrichedJobs.map(serializeAdminSmsJob) });
+const { DateTime } = require("luxon");
+const {
+  Types: { ObjectId },
+} = require("mongoose");
+const listFields =
+  "restaurantId reservationId takeAwayOrderId type eventSnapshot.orderNumber status billingCredits usageState stripeUsageState scheduledAt processingStartedAt providerSubmissionStartedAt sentAt acceptedAt deliveredAt failedAt cancelledAt skippedAt createdAt";
+const diagnosticFields =
+  "failureCode failureReason skipReason attempts lastAttemptAt nextAttemptAt";
+
+function check(valid) {
+  if (!valid)
+    throw Object.assign(new Error("Filtre SMS invalide."), {
+      invalidFilter: true,
+    });
+}
+
+function smsRead(path, read) {
+  router.get("/admin/sms/" + path, authenticateAdmin, async (req, res) => {
+    try {
+      check(
+        Object.values(req.query).every((value) => typeof value === "string"),
+      );
+      const data = await read(req.query, req.params);
+      if (!data) return res.status(404).json({ message: "SMS introuvable." });
+      res.json(data);
+    } catch (error) {
+      if (error.invalidFilter)
+        return res.status(400).json({ message: error.message });
+      console.error("SMS admin", path, error.name);
+      res
+        .status(500)
+        .json({ message: "Impossible de charger les données SMS." });
+    }
+  });
+}
+
+function pagination({ page = "1", limit = "25" }) {
+  check(/^[1-9]\d{0,7}$/.test(page) && /^[1-9]\d?$/.test(limit));
+  return { page: +page, limit: +limit, skip: (page - 1) * limit };
+}
+
+function pageInfo({ page, limit }, total) {
+  const totalPages = Math.ceil(total / limit) || 1;
+  return {
+    page,
+    limit,
+    total,
+    totalPages,
+    hasPrevPage: page > 1,
+    hasNextPage: page < totalPages,
+  };
+}
+
+function restaurantFilter({ restaurantId }) {
+  if (!restaurantId) return {};
+  check(ObjectId.isValid(restaurantId));
+  return { restaurantId: new ObjectId(restaurantId) };
+}
+
+function dateRange({ from, to }) {
+  const range = {};
+  for (const [key, value] of [
+    ["$gte", from],
+    ["$lt", to],
+  ]) {
+    if (!value) continue;
+    const date = DateTime.fromISO(value, { zone: DEFAULT_TIMEZONE });
+    check(/^\d{4}-\d{2}-\d{2}$/.test(value) && date.isValid);
+    range[key] = (key === "$lt" ? date.plus({ days: 1 }) : date).toJSDate();
+  }
+  check(!from || !to || from <= to);
+  return range;
+}
+
+smsRead("jobs", async (q) => {
+  const paging = pagination(q);
+  const base = restaurantFilter(q);
+  const range = dateRange(q);
+  if (q.from || q.to) base.scheduledAt = range;
+  check(!q.module || ["take_away", "reservations"].includes(q.module));
+  if (q.module)
+    base.type =
+      q.module === "take_away" ? /^take_away_/ : "reservation_reminder";
+  if (q.type) {
+    check(SmsJobModel.schema.path("type").enumValues.includes(q.type));
+    base.type = q.type;
+  }
+  if (q.search?.trim()) {
+    const term = q.search.trim();
+    check(term.length <= 128);
+    base.$or = [
+      { providerMessageId: term },
+      { providerReference: term },
+      { "eventSnapshot.orderNumber": term },
+    ];
+    if (ObjectId.isValid(term)) {
+      for (const key of ["_id", "reservationId", "takeAwayOrderId"])
+        base.$or.push({ [key]: new ObjectId(term) });
+    }
+  }
+  if (q.incidents === "1")
+    base.$and = [
+      {
+        $or: [
+          { status: { $in: ["failed", "uncertain"] } },
+          { stripeUsageState: { $in: ["failed", "uncertain"] } },
+        ],
+      },
+    ];
+  const statuses = q.statuses ?? q.status;
+  const keys =
+    statuses === undefined ? null : statuses.split(",").filter(Boolean);
+  check(
+    !keys ||
+      keys.every((key) =>
+        SmsJobModel.schema.path("status").enumValues.includes(key),
+      ),
+  );
+  const query = keys ? { ...base, status: { $in: keys } } : base;
+  const [jobs, groups] = await Promise.all([
+    SmsJobModel.find(query)
+      .sort({ createdAt: -1, _id: -1 })
+      .skip(paging.skip)
+      .limit(paging.limit)
+      .select(listFields + (q.incidents === "1" ? " " + diagnosticFields : ""))
+      .lean(),
+    SmsJobModel.aggregate([
+      { $match: base },
+      { $group: { _id: "$status", count: { $sum: 1 } } },
+    ]),
+  ]);
+  const total = groups.reduce(
+    (sum, g) => sum + (!keys || keys.includes(g._id) ? g.count : 0),
+    0,
+  );
+  return {
+    jobs: (await withRestaurantNames(jobs)).map(serializeAdminSmsJob),
+    pagination: pageInfo(paging, total),
+    statusCounts: Object.fromEntries(groups.map((g) => [g._id, g.count])),
+  };
 });
 
-router.get("/admin/sms/usage", authenticateAdmin, async (_req, res) => {
-  const usage = await SmsUsagePeriodModel.find().sort({ periodEnd: -1 }).limit(200).lean();
-  return res.json({ usage: await withRestaurantNames(usage) });
+smsRead("jobs/:id", async (_, { id }) => {
+  check(ObjectId.isValid(id));
+  const job = await SmsJobModel.findById(id)
+    .select(
+      listFields +
+        " " +
+        diagnosticFields +
+        " provider providerMessageId providerReference providerStatusLastCheckedAt destinationCountry stripeUsageFirstAttemptAt stripeUsageReportedAt segmentCount includedCreditsApplied overageCredits overageAmountSnapshot eventId",
+    )
+    .lean();
+  if (!job) return null;
+  return { job: serializeAdminSmsJob((await withRestaurantNames([job]))[0]) };
+});
+
+smsRead("summary", async (q) => {
+  const scope = restaurantFilter(q);
+  const range = dateRange(q);
+  const dates = q.from || q.to ? range : { $ne: null };
+  // One group per current status, even for an accepted SMS that later failed.
+  const [groups, restaurants] = await Promise.all([
+    SmsJobModel.aggregate([
+      {
+        $match: {
+          ...scope,
+          $or: [
+            {
+              status: { $in: ["accepted", "delivered"] },
+              $or: [{ sentAt: dates }, { sentAt: null, acceptedAt: dates }],
+            },
+            { status: "scheduled", scheduledAt: dates },
+            { status: "failed", failedAt: dates },
+          ],
+        },
+      },
+      { $group: { _id: "$status", count: { $sum: 1 } } },
+    ]),
+    RestaurantModel.find()
+      .select("name options.sms_reminders")
+      .sort({ name: 1 })
+      .lean(),
+  ]);
+  const {
+    accepted = 0,
+    delivered = 0,
+    failed = 0,
+    scheduled = 0,
+  } = Object.fromEntries(groups.map((g) => [g._id, g.count]));
+  const sent = accepted + delivered;
+  const active = restaurants.filter(
+    (r) =>
+      r.options?.sms_reminders &&
+      (!q.restaurantId || r._id.equals(scope.restaurantId)),
+  ).length;
+  const names = new Map();
+  for (const r of restaurants) names.set(r.name, (names.get(r.name) || 0) + 1);
+  return {
+    sent,
+    scheduled,
+    failed,
+    active,
+    restaurants: restaurants.map(({ _id, name }) => ({
+      _id,
+      name: names.get(name) > 1 ? name + " · " + _id : name,
+    })),
+  };
+});
+
+smsRead("usage", async (q) => {
+  const paging = pagination(q);
+  const scope = restaurantFilter(q);
+  const now = new Date();
+  const current = { periodStart: { $lte: now }, periodEnd: { $gt: now } };
+  const history = q.period === "history";
+  check(!q.period || ["current", "history"].includes(q.period));
+  const filters = {
+    active: { moduleActive: true },
+    zero: { consumedCredits: 0 },
+    overage: { overageCredits: { $gt: 0 } },
+  };
+  check(!q.state || Object.hasOwn(filters, q.state));
+  const stages = [
+    {
+      $match: {
+        ...scope,
+        ...(history ? { periodEnd: { $lte: now } } : current),
+      },
+    },
+    {
+      $project: {
+        restaurantId: 1,
+        periodStart: 1,
+        periodEnd: 1,
+        includedCredits: 1,
+        consumedCredits: 1,
+        includedCreditsConsumed: 1,
+        overageCredits: 1,
+        overageAmount: 1,
+        reservedCredits: 1,
+      },
+    },
+    {
+      $lookup: {
+        from: RestaurantModel.collection.name,
+        localField: "restaurantId",
+        foreignField: "_id",
+        as: "venue",
+        pipeline: [{ $project: { name: 1, "options.sms_reminders": 1 } }],
+      },
+    },
+    {
+      $set: {
+        restaurantName: {
+          $ifNull: [{ $first: "$venue.name" }, "Restaurant supprimé"],
+        },
+        moduleActive: { $first: "$venue.options.sms_reminders" },
+      },
+    },
+    { $unset: "venue" },
+  ];
+  if (!history)
+    stages.push({
+      $unionWith: {
+        coll: RestaurantModel.collection.name,
+        pipeline: [
+          {
+            $match: {
+              "options.sms_reminders": true,
+              ...(scope.restaurantId ? { _id: scope.restaurantId } : {}),
+            },
+          },
+          {
+            $lookup: {
+              from: SmsUsagePeriodModel.collection.name,
+              localField: "_id",
+              foreignField: "restaurantId",
+              pipeline: [
+                { $match: current },
+                { $limit: 1 },
+                { $project: { _id: 1 } },
+              ],
+              as: "period",
+            },
+          },
+          { $match: { "period.0": { $exists: false } } },
+          {
+            $project: {
+              restaurantId: "$_id",
+              restaurantName: "$name",
+              moduleActive: { $literal: true },
+              consumedCredits: { $literal: 0 },
+              reservedCredits: { $literal: 0 },
+              overageCredits: { $literal: 0 },
+            },
+          },
+        ],
+      },
+    });
+  if (q.state) stages.push({ $match: filters[q.state] });
+  const [result] = await SmsUsagePeriodModel.aggregate([
+    ...stages,
+    {
+      $facet: {
+        usage: [
+          {
+            $sort: history
+              ? { periodEnd: -1, _id: -1 }
+              : { restaurantName: 1, _id: 1 },
+          },
+          { $skip: paging.skip },
+          { $limit: paging.limit },
+        ],
+        total: [{ $count: "count" }],
+      },
+    },
+  ]);
+  return {
+    usage: result.usage,
+    pagination: pageInfo(paging, result.total[0]?.count || 0),
+  };
 });
 
 function serializeAdminSenderRestaurant(restaurant = {}) {

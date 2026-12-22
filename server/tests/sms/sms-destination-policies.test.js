@@ -92,7 +92,7 @@ test("le mapping UI conserve les ISO et affiche les dix noms français", async (
   const adminSource = readFileSync(
     resolve(
       __dirname,
-      "../../../client/src/components/dashboard/admin/sms/sms-monitoring.admin.component.js",
+      "../../../client/src/components/dashboard/admin/sms/sms-technical.admin.component.js",
     ),
     "utf8",
   );
