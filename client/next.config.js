@@ -5,6 +5,20 @@ const withPWA = require("next-pwa")({
   register: true,
   skipWaiting: true,
   disable: process.env.NODE_ENV === "development",
+  publicExcludes: [
+    "!noprecache/**/*",
+    // Translations are embedded by serverSideTranslations or imported in JS.
+    "!locales/{en,fr}/*.json",
+    // Next Image serves resized URLs. Keep direct login and splash backgrounds.
+    "!img/functionalities/*.webp",
+    "!img/{advantage-1,advantage-2,advantage-3,bg-hero}.webp",
+    "!img/{chart,clock,faq,like,logo-2,logo-3,logo-nav}.png",
+    // Crawler assets remain available at their public URLs.
+    "!img/logo.png",
+    "!img/open-graph.jpg",
+    "!robots.txt",
+    "!sitemap.xml",
+  ],
   runtimeCaching: [
     {
       urlPattern: ({ url }) => url.pathname === "/api" || url.pathname.startsWith("/api/"),

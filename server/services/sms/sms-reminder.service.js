@@ -226,10 +226,9 @@ async function syncReservationSmsJob(
   reservation,
   restaurant,
   now = new Date(),
-  { force = false, smsJobModel = SmsJobModel } = {},
+  { force = false, smsJobModel = SmsJobModel, jobs } = {},
 ) {
   const settings = restaurant?.reservationsSettings?.smsReminder || {};
-  const mutableStatuses = ["scheduled", "processing", "skipped", "cancelled"];
   if (!settings.enabled || !restaurant?.options?.sms_reminders || reservation.status !== "Confirmed") {
     await smsJobModel.updateMany(
       { reservationId: reservation._id, status: { $in: ["scheduled", "processing"] }, providerSubmissionStartedAt: null },
@@ -241,18 +240,24 @@ async function syncReservationSmsJob(
   const schedule = computeSmsSchedule({ reservation, restaurant, delayMinutes: settings.delayMinutes, now });
   if (!schedule.reservationStartsAt) return null;
   const occurrenceKey = buildOccurrenceKey(schedule.reservationStartsAt);
-  await smsJobModel.updateMany(
-    { reservationId: reservation._id, occurrenceKey: { $ne: occurrenceKey }, status: { $in: ["scheduled", "processing"] }, providerSubmissionStartedAt: null },
-    { $set: { status: "cancelled", cancelledAt: now, skipReason: "reservation_rescheduled", lockedAt: null, lockExpiresAt: null } },
-  );
+  if (!jobs || jobs.some(job => job.occurrenceKey !== occurrenceKey &&
+    ["scheduled", "processing"].includes(job.status) && !job.providerSubmissionStartedAt)) {
+    await smsJobModel.updateMany(
+      { reservationId: reservation._id, occurrenceKey: { $ne: occurrenceKey }, status: { $in: ["scheduled", "processing"] }, providerSubmissionStartedAt: null },
+      { $set: { status: "cancelled", cancelledAt: now, skipReason: "reservation_rescheduled", lockedAt: null, lockExpiresAt: null } },
+    );
+  }
 
   const reference = `gusto-sms-${reservation._id}-${crypto.createHash("sha256").update(occurrenceKey).digest("hex").slice(0, 12)}`;
   const skipReason = schedule.skipReason || (settings.deliveryMode === "eco" && hasUsableEmail(reservation.customerEmail) ? "eco_email" : "");
   const desiredStatus = skipReason ? "skipped" : "scheduled";
-  const existing = await smsJobModel.findOne({ reservationId: reservation._id, type: "reservation_reminder", occurrenceKey });
+  const identity = { reservationId: reservation._id, type: "reservation_reminder", occurrenceKey };
+  const existing = jobs
+    ? jobs.find(job => job.occurrenceKey === occurrenceKey)
+    : await smsJobModel.findOne(identity);
   if (existing?.skipReason === "module_disabled" ||
       (settings.enabledAt && existing?.createdAt && new Date(existing.createdAt) < new Date(settings.enabledAt))) return existing;
-  if (existing && FINAL_JOB_STATUSES.includes(existing.status)) return existing;
+  if (existing && (FINAL_JOB_STATUSES.includes(existing.status) || existing.status === "processing")) return existing;
   if (existing?.status === "skipped" && !force) return existing;
   const skippedAt = desiredStatus === "skipped"
     ? existing?.status === "skipped"
@@ -260,28 +265,52 @@ async function syncReservationSmsJob(
       : now
     : null;
 
-  return smsJobModel.findOneAndUpdate(
-    { reservationId: reservation._id, type: "reservation_reminder", occurrenceKey, status: { $in: mutableStatuses } },
-    {
-      $set: {
-        restaurantId: restaurant._id,
-        reservationStartsAt: schedule.reservationStartsAt,
-        reservationDateSnapshot: reservation.reservationDate,
-        reservationTimeSnapshot: reservation.reservationTime,
-        scheduledAt: schedule.scheduledAt || now,
-        status: desiredStatus,
-        cancelledAt: null,
-        skippedAt,
-        skipReason,
-        nextAttemptAt: schedule.scheduledAt || now,
-        providerReference: reference,
-        lockedAt: null,
-        lockExpiresAt: null,
-      },
-      $setOnInsert: { type: "reservation_reminder" },
-    },
-    { upsert: true, new: true, runValidators: true },
-  );
+  const desired = {
+    restaurantId: restaurant._id,
+    reservationStartsAt: schedule.reservationStartsAt,
+    reservationDateSnapshot: reservation.reservationDate,
+    reservationTimeSnapshot: reservation.reservationTime,
+    scheduledAt: schedule.scheduledAt || now,
+    status: desiredStatus,
+    cancelledAt: null,
+    skippedAt,
+    skipReason,
+    nextAttemptAt: schedule.scheduledAt || now,
+    providerReference: reference,
+    lockedAt: null,
+    lockExpiresAt: null,
+  };
+  if (existing && Object.entries(desired).every(([key, value]) => {
+    const current = existing[key];
+    if (value == null) return current == null;
+    if (value instanceof Date) return current instanceof Date && +current === +value;
+    if (key === "restaurantId") return String(current) === String(value);
+    return current === value;
+  })) return existing;
+
+  // A concurrent claim or cancellation takes precedence over this scheduled pass.
+  if (existing) {
+    return smsJobModel.findOneAndUpdate(
+      { ...identity, status: existing.status, updatedAt: existing.updatedAt },
+      { $set: desired },
+      { new: true, runValidators: true },
+    );
+  }
+  // Another worker may have inserted this occurrence since the batch read.
+  // Set timestamps only on insert, including when a second worker wins the race.
+  const createdAt = new Date();
+  try {
+    return await smsJobModel.findOneAndUpdate(
+      identity,
+      { $setOnInsert: { ...identity, ...desired, createdAt, updatedAt: createdAt } },
+      { upsert: true, new: true, runValidators: true, timestamps: false },
+    );
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    const winner = await smsJobModel.findOne(identity);
+    if (!winner) throw error;
+    return winner;
+  }
 }
 
 async function syncAllFutureSmsJobs({ force = false } = {}) {
@@ -305,8 +334,20 @@ async function syncAllFutureSmsJobs({ force = false } = {}) {
           .endOf("day")
           .toJSDate(),
       },
-    }).select("restaurant_id customerFirstName customerEmail customerPhone numberOfGuests reservationDate reservationTime status");
-    for (const reservation of reservations) await syncReservationSmsJob(reservation, restaurant, now, { force });
+    }).select("restaurant_id customerEmail reservationDate reservationTime status").lean();
+    for (let offset = 0; offset < reservations.length; offset += 100) {
+      const batch = reservations.slice(offset, offset + 100);
+      const jobs = await SmsJobModel.find({
+        reservationId: { $in: batch.map(r => r._id) }, type: "reservation_reminder",
+      }).select("reservationId restaurantId occurrenceKey status createdAt updatedAt skipReason skippedAt cancelledAt reservationStartsAt reservationDateSnapshot reservationTimeSnapshot scheduledAt nextAttemptAt providerReference lockedAt lockExpiresAt providerSubmissionStartedAt").lean();
+      const byReservation = new Map(batch.map(r => [String(r._id), []]));
+      for (const job of jobs) byReservation.get(String(job.reservationId)).push(job);
+      for (const reservation of batch) {
+        await syncReservationSmsJob(reservation, restaurant, now, {
+          force, jobs: byReservation.get(String(reservation._id)),
+        });
+      }
+    }
   }
   await SmsJobModel.updateMany(
     { status: "scheduled", type: "reservation_reminder", reservationStartsAt: { $lte: now } },
@@ -318,20 +359,24 @@ async function cancelIneligibleScheduledJobs() {
   const jobs = await SmsJobModel.find({ status: "scheduled", type: "reservation_reminder" })
     .sort({ scheduledAt: 1 })
     .limit(500)
-    .select("restaurantId reservationId");
+    .select("restaurantId reservationId").lean();
+  if (!jobs.length) return;
+  const [reservations, restaurants] = await Promise.all([
+    ReservationModel.find({ _id: { $in: jobs.map(j => j.reservationId) }, status: "Confirmed" })
+      .select("restaurant_id").lean(),
+    RestaurantModel.find({
+      _id: { $in: [...new Set(jobs.map(j => String(j.restaurantId)))] },
+      "options.sms_reminders": true, "reservationsSettings.smsReminder.enabled": true,
+    }).select("_id").lean(),
+  ]);
+  const venues = new Set(restaurants.map(r => String(r._id)));
+  const confirmed = new Map(reservations.map(r => [String(r._id), String(r.restaurant_id)]));
   for (const job of jobs) {
-    const [reservation, restaurant] = await Promise.all([
-      ReservationModel.findById(job.reservationId).select("status"),
-      RestaurantModel.findById(job.restaurantId).select("options.sms_reminders reservationsSettings.smsReminder.enabled"),
-    ]);
-    if (
-      reservation?.status === "Confirmed" &&
-      restaurant?.options?.sms_reminders &&
-      restaurant?.reservationsSettings?.smsReminder?.enabled
-    ) continue;
+    const valid = confirmed.get(String(job.reservationId)) === String(job.restaurantId);
+    if (valid && venues.has(String(job.restaurantId))) continue;
     await SmsJobModel.updateOne(
-      { _id: job._id, status: "scheduled" },
-      { $set: { status: "cancelled", cancelledAt: new Date(), skipReason: !reservation || reservation.status !== "Confirmed" ? "reservation_not_confirmed" : "feature_disabled" } },
+      { _id: job._id, status: "scheduled", restaurantId: job.restaurantId },
+      { $set: { status: "cancelled", cancelledAt: new Date(), skipReason: !valid ? "reservation_not_confirmed" : "feature_disabled" } },
     );
   }
 }

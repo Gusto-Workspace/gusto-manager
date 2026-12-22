@@ -428,11 +428,12 @@ async function runReconciliation({ twilio = require("twilio") } = {}) {
 
 async function runWorker() {
   if (!process.env.STRIPE_API_SECRET_KEY) return;
+  const configs = await Config.find({ "commercial.meteringFrom": { $exists: true, $ne: null }, ...(process.env.CALLSENSE_METER_REPORTING_ENABLED === "true" ? {} : { "commercial.meteringEnabled": true }) }).select("+encryptedAuthToken").lean();
+  if (!configs.length) return;
   const indexes = await Consumption.collection.indexes();
   if (!["callId", "identifier"].every((key) => indexes.some((index) => index.unique && index.key[key] === 1 && Object.keys(index.key).length === 1))) throw new Error("Index uniques du registre CallSense absents");
   const stripe = require("stripe")(process.env.STRIPE_API_SECRET_KEY);
   const twilio = require("twilio");
-  const configs = await Config.find({ "commercial.meteringFrom": { $exists: true, $ne: null }, ...(process.env.CALLSENSE_METER_REPORTING_ENABLED === "true" ? {} : { "commercial.meteringEnabled": true }) }).select("+encryptedAuthToken").lean();
   for (const config of configs) {
     try { await processRestaurant(config, { stripe, twilio }); }
     catch (error) { console.error("[callsense-metering]", String(config.restaurantId), error.message); }

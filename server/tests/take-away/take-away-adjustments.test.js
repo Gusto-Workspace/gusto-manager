@@ -104,6 +104,7 @@ function match(doc, filter) {
   return Object.entries(filter).every(([key, condition]) => {
     if (key === "$or") return condition.some((entry) => match(doc, entry));
     if (key === "$and") return condition.every((entry) => match(doc, entry));
+    if (key === "$nor") return !condition.some((entry) => match(doc, entry));
     const value = doc[key];
     if (
       condition &&

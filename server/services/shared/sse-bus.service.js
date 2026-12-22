@@ -8,7 +8,6 @@ const {
 } = require("../../middleware/authorize-restaurant-access");
 const { isAccountSessionValid } = require("./account-session.service");
 const {
-  canAccessReservationArrivals,
   omitReservationArrival,
 } = require("../reservations/reservation-arrival.service");
 
@@ -99,14 +98,31 @@ function redactPlanningShifts(payload, own) {
   return { ...payload, employee, shifts: redact(payload.shifts) };
 }
 
-async function canManagePlanningEvents(user, restaurantId) {
-  if (user.role === "owner") return true; // The connection already passed the restaurant ownership check.
-  const restaurant = await RestaurantModel.findOne({ _id: restaurantId, employees: user.id, "options.employees": true }).select("_id").lean();
-  return Boolean(restaurant && await EmployeeModel.exists({
-    _id: user.id,
-    restaurants: restaurantId,
-    restaurantProfiles: { $elemMatch: { restaurant: restaurantId, "options.employees": true } },
-  }));
+// One fresh snapshot per connection check. Never share permissions across heartbeats.
+async function eventModules(user, restaurantId) {
+  const owner = user.role === "owner";
+  const restaurant = await RestaurantModel.findById(restaurantId)
+    .select("owner_id options.take_away options.customers options.reservations options.employees" +
+      (owner ? "" : " employees")).lean();
+  let planning = owner;
+  if (!owner && restaurant?.employees?.some(id => String(id) === String(user.id))) {
+    const employee = await EmployeeModel.findOne({ _id: user.id, restaurants: restaurantId })
+      .select("restaurantProfiles.restaurant restaurantProfiles.options").lean();
+    restaurant.employees = employee ? [employee] : [];
+    planning = restaurant.options?.employees === true && Boolean(employee?.restaurantProfiles?.some(
+      profile => String(profile.restaurant) === String(restaurantId) && profile.options?.employees === true,
+    ));
+  }
+  async function allowed(requiredOption) {
+    if (restaurant?.options?.[requiredOption] !== true && !(owner && requiredOption === "customers")) return false;
+    return userCanAccessRestaurant(user, restaurant, { requiredOption });
+  }
+  return {
+    take_away: await allowed("take_away"),
+    callsense: await allowed("customers"),
+    reservations: await allowed("reservations"),
+    planning,
+  };
 }
 
 function isTakeAwayPayload(payload) {
@@ -115,26 +131,6 @@ function isTakeAwayPayload(payload) {
     payload?.module === "take_away" ||
     payload?.notification?.module === "take_away"
   );
-}
-
-async function canAccessTakeAwayEvents(user, restaurantId) {
-  const restaurant = await RestaurantModel.findById(restaurantId)
-    .select("_id owner_id employees options.take_away")
-    .populate("employees", "restaurantProfiles");
-
-  if (!restaurant || restaurant.options?.take_away !== true) return false;
-  return userCanAccessRestaurant(user, restaurant, {
-    requiredOption: "take_away",
-  });
-}
-
-async function canAccessCallSenseEvents(user, restaurantId) {
-  const restaurant = await RestaurantModel.findById(restaurantId)
-    .select("_id owner_id employees options.customers")
-    .populate("employees", "restaurantProfiles");
-  if (!restaurant) return false;
-  if (user.role === "employee" && restaurant.options?.customers !== true) return false;
-  return userCanAccessRestaurant(user, restaurant, { requiredOption: "customers" });
 }
 
 async function canAccessRestaurantEvents(user, restaurantId) {
@@ -191,11 +187,8 @@ function mountSseRoute(appOrRouter, opts = {}) {
         return res.status(403).json({ message: "Forbidden" });
       }
       res.locals.gustoEventModules = {
-        ...(res.locals.gustoEventModules || {}),
-        take_away: await canAccessTakeAwayEvents(req.user, restaurantId),
-        callsense: await canAccessCallSenseEvents(req.user, restaurantId),
-        reservations: await canAccessReservationArrivals(req.user, restaurantId),
-        planning: await canManagePlanningEvents(req.user, restaurantId),
+        ...res.locals.gustoEventModules,
+        ...await eventModules(req.user, restaurantId),
       };
       res.locals.gustoEmployeeId = req.user.role === "employee" ? req.user.id : null;
     } catch {
@@ -241,11 +234,8 @@ function mountSseRoute(appOrRouter, opts = {}) {
         }
 
         res.locals.gustoEventModules = {
-          ...(res.locals.gustoEventModules || {}),
-          take_away: await canAccessTakeAwayEvents(req.user, restaurantId),
-          callsense: await canAccessCallSenseEvents(req.user, restaurantId),
-          reservations: await canAccessReservationArrivals(req.user, restaurantId),
-          planning: await canManagePlanningEvents(req.user, restaurantId),
+          ...res.locals.gustoEventModules,
+          ...await eventModules(req.user, restaurantId),
         };
 
         res.write(":\n\n");
@@ -327,8 +317,6 @@ module.exports = {
   _removeClient: removeClient,
   _clientsPerRestaurant: clientsPerRestaurant,
   _canAccessRestaurantEvents: canAccessRestaurantEvents,
-  _canAccessTakeAwayEvents: canAccessTakeAwayEvents,
-  _canAccessCallSenseEvents: canAccessCallSenseEvents,
   _isTakeAwayPayload: isTakeAwayPayload,
   _isEventSessionAuthorized: isEventSessionAuthorized,
 };
